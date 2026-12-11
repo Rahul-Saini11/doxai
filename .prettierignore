@@ -1,0 +1,7 @@
+node_modules
+package-lock.json
+.next
+**/.next
+**/dist
+coverage
+**/next-env.d.ts
