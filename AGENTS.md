@@ -14,9 +14,12 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Prefer simple, maintainable solutions.
 - Follow modular monolith architecture.
 - Keep Next.js frontend and Express backend independently deployable.
+- Use shadcn/ui components and shared theme tokens for frontend UI.
+- Name code by domain or capability; keep milestone numbers and labels in planning/progress documents only.
 - Keep all core business logic in Express, including authorization, document lifecycle and S3 presigning.
 - Use Next.js as a thin Auth.js session/BFF layer for bounded JSON requests; transfer PDF bytes directly between the browser and private S3.
 - Keep controllers thin and business logic in services.
+- Keep backend routes and handlers in their domain modules; place schemas and request validation in separate validation files. Keep app.ts focused on middleware and route composition.
 - Separate database, storage, queue and AI integrations.
 - Avoid unnecessary abstractions and dependencies.
 - Follow consistent naming conventions.
@@ -35,7 +38,7 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Deploy the Next.js frontend on Vercel.
 - Deploy backend services on a single AWS EC2 instance using Docker Compose.
 - Run Express, BullMQ worker, PostgreSQL, Redis and Nginx as separate containers.
-- Use PostgreSQL with pgvector and Prisma ORM.
+- Use PostgreSQL with pgvector and Prisma ORM. Keep the schema, migrations, generated client and database integration inside apps/api; do not create a separate database workspace.
 - Use persistent Docker volumes for PostgreSQL and Redis.
 - Use Auth.js with AWS Cognito, encrypted HttpOnly JWT session cookies and explicitly implemented server-side token refresh.
 - Keep Cognito provider tokens inaccessible to browser JavaScript; forward access tokens only from Next.js server routes to Express.
@@ -47,12 +50,12 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Include health checks and container restart policies.
 - Prioritize free-tier infrastructure and minimize operational costs.
 - Do not provision cloud resources without explicit approval.
-- Complete local development and testing before production deployment.
+- Complete local implementation, linting, strict type checking, formatting, builds and manual readiness review before MVP deployment. Automated tests are deferred until after MVP deployment at the user's request.
 - Gate API/worker startup on healthy dependencies and a successful one-shot migration task; handle runtime reconnection and graceful shutdown.
-- Run API/worker from the same tested image with separate commands, non-root users and bounded resources; monitor queue/cleanup lag, disk, backup age and certificate expiry.
-- Use encrypted off-instance database backups with documented RPO/RTO and retention, and test restore before production acceptance.
+- Run API/worker from the same validated image with separate commands, non-root users and bounded resources; monitor queue/cleanup lag, disk, backup age and certificate expiry.
+- Use encrypted off-instance database backups with documented RPO/RTO and retention, and schedule restore validation in the post-deployment testing milestone.
 - Preserve a minimal independent S3 deletion journal beyond the oldest restorable backup. Acknowledge deletion acceptance only after journal export succeeds; keep restored traffic offline until deletions and pending cleanup are reconciled.
-- Automate and test certificate renewal; define migration failure and schema-compatible rollback procedures. Single-instance Docker volumes do not establish availability or backup recovery.
+- Automate certificate renewal and schedule its regression coverage after MVP deployment; define migration failure and schema-compatible rollback procedures. Single-instance Docker volumes do not establish availability or backup recovery.
 
 ## Security rules
 
@@ -63,7 +66,7 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Never trust client-provided user IDs.
 - Verify Cognito access tokens in Express; never accept an Auth.js session JWE or client identity headers as an API access token.
 - Use Secure production cookies, HttpOnly, SameSite=Lax and host-only scope. Protect every cookie-authenticated mutation with origin/CSRF checks.
-- Do not expose tokens through session callbacks, browser storage, URLs or logs. Implement refresh expiry/failure handling and cookie persistence explicitly; test concurrent refresh and cookie/header size.
+- Do not expose tokens through session callbacks, browser storage, URLs or logs. Implement refresh expiry/failure handling and cookie persistence explicitly; retain concurrent refresh and cookie/header coverage in the post-deployment backlog.
 - Initial Cognito refresh tokens do not rotate and have bounded lifetime. Enabling rotation requires tested coordination across Vercel instances and an updated decision record; process-local locks are insufficient.
 - Logout clears session cookies and attempts provider revocation; document that offline JWT verification cannot immediately revoke already issued access tokens.
 - Restrict the BFF to allowlisted upstream paths, strip browser identity headers and disable shared caching for authenticated responses.
@@ -108,15 +111,19 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Do not proceed to the next milestone without approval.
 - Do not modify architectural decisions without approval.
 - Ask for clarification when requirements are ambiguous.
-- Run linting, type checking and relevant tests for implementation changes; for documentation-only changes, run document consistency checks and report runtime checks as not applicable.
-- Add security/lifecycle tests in the phase introducing the behavior; do not defer them all to the final testing phase.
+- Run linting, strict type checking, formatting and relevant builds for implementation changes; for documentation-only changes, check consistency. Do not create or run automated test suites before the approved post-MVP-deployment testing milestone.
+- Keep test files, test scripts/configuration and test-only npm packages out of the MVP implementation. Record security/lifecycle test cases in PLAN.md for the post-deployment milestone.
 - Fix failures before proceeding.
 - Update PLAN.md progress after each milestone.
 - Document important technical decisions.
 - Summarize changes, validation results and known limitations after each milestone.
 - Request approval before deploying, provisioning cloud resources, committing or pushing changes.
 
-## Testing
+## Testing — after MVP deployment
+
+Automated testing is deferred by user instruction. Do not add test sources, runners, mocks or test-only packages now. Reintroduce them only when the user authorizes the post-deployment testing milestone. Runtime health checks, linting, type checking, formatting, builds and manual review remain required.
+
+The following requirements apply when that milestone is authorized:
 
 - Test critical behavior, not just successful API responses.
 - Include negative authorization tests.
@@ -124,7 +131,7 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Include citation validation and prompt injection tests.
 - Include worker retry, duplicate delivery, partial writes, stale attempt and concurrency tests.
 - Test Auth.js refresh/logout/token non-disclosure, CSRF, upload replay/finalization, presigned access expiry and transitive source dependencies.
-- Test deletion-safe backup recovery, migration failure gates and measured resource limits before production acceptance.
+- Cover deletion-safe backup recovery, migration failure gates and measured resource limits in the post-deployment testing milestone.
 - Mock external services where appropriate.
 - Never claim tests passed without executing them.
 - Report tests that could not be executed and explain why.
@@ -142,6 +149,6 @@ Record genuine AI mistakes only. Do not fabricate examples or test results.
 
 ## Completion
 
-A feature is complete only when its implementation, validation, error handling and relevant tests are finished.
+An MVP feature is complete when its implementation, error handling and current lint/type/format/build/manual validation requirements are finished. Automated testing and its security/regression acceptance remain a separate post-deployment milestone; do not describe deferred coverage as current assurance.
 
 Prioritize accuracy, privacy and data consistency over additional features.

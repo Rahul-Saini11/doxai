@@ -1,0 +1,133 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/infrastructure/database/generated"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum VersionStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+  SUPERSEDED
+}
+
+enum UploadStatus {
+  ISSUED
+  FINALIZING
+  COMPLETED
+  EXPIRED
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id         String         @id @default(uuid()) @db.Uuid
+  cognitoSub String         @unique
+  name       String
+  email      String
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  documents  Document[]
+  uploads    UploadIntent[]
+}
+
+model Document {
+  id              String            @id @default(uuid()) @db.Uuid
+  userId          String            @db.Uuid
+  name            String
+  activeVersionId String?           @db.Uuid
+  latestVersionId String?           @db.Uuid
+  deletedAt       DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  user            User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  versions        DocumentVersion[] @relation("DocumentVersions")
+  activeVersion   DocumentVersion?  @relation("ActiveVersion", fields: [activeVersionId, id], references: [id, documentId], onDelete: NoAction, onUpdate: NoAction)
+  latestVersion   DocumentVersion?  @relation("LatestVersion", fields: [latestVersionId, id], references: [id, documentId], onDelete: NoAction, onUpdate: NoAction)
+  uploads         UploadIntent[]
+
+  @@unique([id, userId])
+  @@index([userId, deletedAt])
+}
+
+model DocumentVersion {
+  id                       String        @id @default(uuid()) @db.Uuid
+  documentId               String        @db.Uuid
+  versionNumber            Int
+  storageKey               String        @unique
+  storageVersionId         String?
+  ingestionAttemptId       String?       @db.Uuid
+  processingLeaseExpiresAt DateTime?
+  fileHash                 String
+  fileSize                 Int
+  pageCount                Int?
+  status                   VersionStatus @default(PENDING)
+  errorMessage             String?
+  createdAt                DateTime      @default(now())
+  document                 Document      @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
+  activeFor                Document[]    @relation("ActiveVersion")
+  latestFor                Document[]    @relation("LatestVersion")
+
+  @@unique([documentId, versionNumber])
+  @@unique([id, documentId])
+  @@index([status, processingLeaseExpiresAt])
+}
+
+model UploadIntent {
+  id                        String       @id @default(uuid()) @db.Uuid
+  userId                    String       @db.Uuid
+  documentId                String?      @db.Uuid
+  versionId                 String?      @unique @db.Uuid
+  idempotencyKey            String
+  documentName              String
+  stagingKey                String       @unique
+  canonicalKey              String       @unique
+  expectedSize              Int
+  expectedContentType       String
+  expectedSha256            String
+  sourceETag                String?
+  sourceStorageVersionId    String?
+  canonicalStorageVersionId String?
+  status                    UploadStatus @default(ISSUED)
+  expiresAt                 DateTime
+  cleanupAfter              DateTime
+  finalizeAttemptId         String?      @db.Uuid
+  leaseExpiresAt            DateTime?
+  createdAt                 DateTime     @default(now())
+  updatedAt                 DateTime     @updatedAt
+  user                      User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  document                  Document?    @relation(fields: [documentId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, expiresAt])
+  @@index([documentId])
+}
+
+model CleanupTask {
+  id            String    @id @default(uuid()) @db.Uuid
+  documentId    String    @db.Uuid
+  storageKeys   Json
+  status        String    @default("PENDING")
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lastErrorCode String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  completedAt   DateTime?
+
+  @@index([status, nextAttemptAt])
+  @@index([documentId])
+}
+
+model DeletionTombstone {
+  id            String    @id @default(uuid()) @db.Uuid
+  documentId    String    @unique @db.Uuid
+  deletedAt     DateTime
+  cleanupTaskId String    @db.Uuid
+  exportedAt    DateTime?
+}

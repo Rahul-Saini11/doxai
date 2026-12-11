@@ -1,14 +1,21 @@
-import express, { type ErrorRequestHandler } from 'express';
+import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import type { ApiConfig } from './config/env.js';
 import type { DependencyProbes } from './infrastructure/connections.js';
-import { checkReadiness } from './modules/health/service.js';
+import type { AuthService } from './modules/auth/service.js';
+import type { DocumentService } from './modules/documents/service.js';
+import { authenticate } from './modules/auth/middleware.js';
+import { createAuthRouter } from './modules/auth/routes.js';
+import { createDocumentRouter } from './modules/documents/routes.js';
+import { createHealthRouter } from './modules/health/routes.js';
+import { notFound, errorHandler } from './middleware/errors.js';
 
 export function createApp(
   config: ApiConfig,
   probes: DependencyProbes,
   isShuttingDown = () => false,
+  services?: { auth: AuthService; documents: DocumentService },
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -18,19 +25,13 @@ export function createApp(
     next();
   });
   app.use(cors({ origin: config.CORS_ALLOWED_ORIGINS, credentials: false }));
-  app.get('/api/v1/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'doxai-api' });
-  });
-  app.get('/api/v1/ready', async (_req, res) => {
-    const result = await checkReadiness(probes, isShuttingDown);
-    res.status(result.ready ? 200 : 503).json(result.body);
-  });
-  app.use((_req, res) => {
-    res.status(404).json({ error: { code: 'NOT_FOUND' } });
-  });
-  const errorHandler: ErrorRequestHandler = (_error, _req, res, _next) => {
-    res.status(500).json({ error: { code: 'INTERNAL_ERROR' } });
-  };
+  app.use('/api/v1', createHealthRouter(probes, isShuttingDown));
+  if (services) {
+    app.use('/api/v1', authenticate(services.auth));
+    app.use('/api/v1/auth', createAuthRouter());
+    app.use('/api/v1/documents', createDocumentRouter(services.documents));
+  }
+  app.use(notFound);
   app.use(errorHandler);
   return app;
 }

@@ -7,6 +7,43 @@ const origin = z.url().refine((value) => {
 }, 'Must be an exact HTTP(S) origin without a path');
 
 const schema = z.object({
+  COGNITO_USER_POOL_ID: z.string().regex(/^[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]+$/),
+  COGNITO_CLIENT_ID: z.string().min(1).max(128),
+  COGNITO_DOMAIN: z
+    .url()
+    .refine(
+      (v) =>
+        URL.canParse(v) &&
+        new URL(v).protocol === 'https:' &&
+        new URL(v).origin === v,
+    ),
+  AWS_REGION: z.string().regex(/^[a-z]{2}-[a-z]+-\d$/),
+  AWS_S3_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/),
+  DOWNLOAD_GRANT_LIMIT_PER_MINUTE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(300)
+    .default(30),
+  MAX_FILE_SIZE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(25000000)
+    .default(25000000),
+  MAX_DOCUMENTS_PER_USER: z.coerce.number().int().min(1).max(50).default(50),
+  UPLOAD_GRANT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(300)
+    .default(300),
+  DOWNLOAD_GRANT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(60)
+    .default(60),
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
     .default('development'),

@@ -41,22 +41,12 @@ services:
     restart: unless-stopped
 
   migrate:
-    image: pgvector/pgvector:0.8.1-pg16-bookworm
+    build:
+      context: .
+      dockerfile: Dockerfile.local
     environment:
-      PGHOST: postgres
-      PGUSER: ${POSTGRES_USER:-doxai}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      PGDATABASE: ${POSTGRES_DB:-doxai}
-    volumes:
-      - ./packages/database/sql:/migrations:ro
-    command:
-      [
-        'psql',
-        '-v',
-        'ON_ERROR_STOP=1',
-        '-f',
-        '/migrations/001_enable_vector.sql',
-      ]
+      DATABASE_URL: postgresql://${POSTGRES_USER:-doxai}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-doxai}
+    command: ['npm', 'run', 'db:migrate', '--workspace=@doxai/api']
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,6 +64,16 @@ services:
       REDIS_URL: redis://redis:6379
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-us-east-1_LOCAL}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:-local-client-placeholder}
+      COGNITO_DOMAIN: ${COGNITO_DOMAIN:-https://local-placeholder.auth.us-east-1.amazoncognito.com}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-doxai-local-placeholder}
+      MAX_FILE_SIZE_BYTES: ${MAX_FILE_SIZE_BYTES:-25000000}
+      MAX_DOCUMENTS_PER_USER: ${MAX_DOCUMENTS_PER_USER:-50}
+      UPLOAD_GRANT_TTL_SECONDS: ${UPLOAD_GRANT_TTL_SECONDS:-300}
+      DOWNLOAD_GRANT_LIMIT_PER_MINUTE: ${DOWNLOAD_GRANT_LIMIT_PER_MINUTE:-30}
+      DOWNLOAD_GRANT_TTL_SECONDS: ${DOWNLOAD_GRANT_TTL_SECONDS:-60}
       DEPENDENCY_TIMEOUT_MS: ${DEPENDENCY_TIMEOUT_MS:-2000}
       SHUTDOWN_TIMEOUT_MS: ${SHUTDOWN_TIMEOUT_MS:-10000}
     ports:
@@ -106,6 +106,12 @@ services:
     environment:
       NODE_ENV: development
       API_URL: http://api:4000
+      WEB_URL: ${WEB_URL:-http://localhost:3000}
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env}
+      AUTH_COGNITO_ID: ${AUTH_COGNITO_ID:-local-client-placeholder}
+      AUTH_COGNITO_SECRET: ${AUTH_COGNITO_SECRET:-REPLACE_WITH_COGNITO_CLIENT_SECRET}
+      AUTH_COGNITO_ISSUER: ${AUTH_COGNITO_ISSUER:-https://cognito-idp.us-east-1.amazonaws.com/us-east-1_LOCAL}
+      COGNITO_DOMAIN: ${COGNITO_DOMAIN:-https://local-placeholder.auth.us-east-1.amazoncognito.com}
       NEXT_TELEMETRY_DISABLED: 1
     ports:
       - '127.0.0.1:3000:3000'

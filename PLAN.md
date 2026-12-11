@@ -8,7 +8,7 @@ The application must provide accurate answers with verifiable citations, enforce
 
 ## 2. Technology stack
 
-- Frontend: Next.js, TypeScript, Tailwind CSS.
+- Frontend: Next.js, TypeScript, Tailwind CSS, shadcn/ui.
 - Backend: Express.js, TypeScript.
 - Authentication: AWS Cognito with Auth.js in Next.js; encrypted HttpOnly JWT session cookies and server-side token refresh.
 - JWT verification: aws-jwt-verify.
@@ -23,7 +23,7 @@ The application must provide accurate answers with verifiable citations, enforce
 - LLM: OpenAI SDK with configurable model.
 - Validation: Zod.
 - Logging: Pino.
-- Testing: Vitest and Supertest.
+- Automated testing: deferred until after MVP deployment; test frameworks and test-only packages are not installed. Vitest/Supertest may be reintroduced in the approved post-deployment milestone.
 - Package manager: npm workspaces.
 - Frontend deployment: Vercel.
 - Backend deployment: AWS EC2 with Docker Compose.
@@ -63,6 +63,11 @@ The API and workers share the same backend codebase but run as separate processe
 │   │   ├── hooks/
 │   │   └── lib/
 │   └── api/
+│       ├── prisma/
+│       │   ├── schema.prisma
+│       │   └── migrations/
+│       ├── prisma.config.ts
+│       ├── sql/
 │       ├── src/
 │       │   ├── modules/
 │       │   │   ├── auth/
@@ -85,11 +90,7 @@ The API and workers share the same backend codebase but run as separate processe
 │       │   ├── config/
 │       │   ├── app.ts
 │       │   └── server.ts
-│       └── tests/
-├── packages/
-│   ├── database/
-│   │   └── prisma/
-│   └── shared/
+│       └── (automated test directories deferred until after deployment)
 ├── fixtures/
 ├── docs/
 ├── nginx/
@@ -341,9 +342,9 @@ Invalid completion metadata does not enqueue ingestion. Enforce actual PDF signa
 6. In one short transaction, lock the parent document and conditionally verify latestVersionId, deletedAt and the current attempt/lease. Publish the complete chunk set, mark READY and set activeVersionId atomically. If checks fail, discard staged results and do not activate or downgrade a newer result.
 7. A completed version is a no-op on duplicate delivery. Only the owning attempt may update failure state. Retry transient failures with exponential backoff; permanently invalid PDFs fail without repeated retries.
 
-Use a consistent lock order: conversation rows sorted by ID when applicable, then document rows sorted by ID, then version/attempt rows. Replacement and deletion first discover affected conversations, lock them before document rows, recheck dependencies after locking, and roll back/retry when the affected set grows. They must never acquire conversation locks after document locks. All lifecycle mutations use the same protocol, including marking historical messages OUTDATED.
+Use a consistent lock order: the authenticated user quota row first when reservation/finalization needs it, then conversation rows sorted by ID when applicable, then document rows sorted by ID, then version/attempt rows. Never acquire user/conversation locks after document locks. Replacement and deletion first discover affected conversations, lock them before document rows, recheck dependencies after locking, and roll back/retry when the affected set grows. They must never acquire conversation locks after document locks. All lifecycle mutations use the same protocol, including marking historical messages OUTDATED.
 
-BullMQ job IDs deduplicate queued work but do not guarantee exactly-once execution. Manual retry reuses/retries the existing failed version job or safely recreates a missing job; it must not create a second version or leave a retained failed job blocking retry. Configure retention for completed/failed jobs and test Redis restart/reconciliation.
+BullMQ job IDs deduplicate queued work but do not guarantee exactly-once execution. Manual retry reuses/retries the existing failed version job or safely recreates a missing job; it must not create a second version or leave a retained failed job blocking retry. Configure retention for completed/failed jobs and retain Redis restart/reconciliation cases for Phase 8.
 
 Never include document content, tokens or signed URLs in queue payloads. Run reconciliation in the existing worker process with a database lease so multiple worker processes do not run conflicting sweeps; no additional service is required.
 
@@ -359,7 +360,7 @@ Use PDF.js to extract text items and coordinates.
 - Detect scanned or unsupported PDFs and report limitations.
 - Do not silently mark empty or unusable documents as ready.
 
-Test PDF extraction before building advanced retrieval features.
+Manually inspect PDF extraction before advanced retrieval; automate representative extraction cases in Phase 8.
 
 ### Initial configuration
 
@@ -370,7 +371,7 @@ Test PDF extraction before building advanced retrieval features.
 - Chunk overlap: 100 tokens.
 - Embedding dimensions: 1536.
 - Embedding batch size: 32.
-- Worker concurrency: 1 by default on a small EC2 instance; increase only after measured capacity tests.
+- Worker concurrency: 1 by default on a small EC2 instance; increase only after measured capacity review.
 - Maximum job attempts: 3.
 
 Use token-based chunking. Prefer natural paragraph boundaries and avoid splitting table rows unnecessarily.
@@ -471,7 +472,7 @@ Supported statuses:
 - Reject malformed or fabricated citations, unknown inline source markers and citation-array/inline-marker mismatches. An ANSWERED result requires supporting citations; a valid quote alone does not establish support for every factual claim.
 - Retry invalid output once, then return a safe abstention.
 
-Citation validation prevents fabricated references but does not guarantee semantic correctness. Include answer correctness tests.
+Citation validation prevents fabricated references but does not guarantee semantic correctness. Retain answer correctness tests in the Phase 8 backlog.
 
 Do not stream unvalidated answer tokens. Streaming processing status is optional.
 
@@ -544,7 +545,7 @@ Document backup and external AI-provider retention limitations. Physical cleanup
 - Scope every protected query to the authenticated user.
 - Verify ownership of documents, conversations, citations and files.
 - Never trust client-provided ownership information.
-- Include tenant isolation integration tests.
+- Retain tenant isolation integration coverage in the Phase 8 backlog.
 
 ### Prompt injection
 
@@ -552,7 +553,7 @@ Document backup and external AI-provider retention limitations. Physical cleanup
 - Separate system instructions from document content.
 - Do not provide tools or database access to the LLM.
 - Validate structured responses and citations.
-- Test adversarial PDFs.
+- Preserve adversarial-PDF coverage for Phase 8.
 
 ### File security
 
@@ -637,9 +638,11 @@ Include empty states, responsive layouts and accessible controls.
 
 ## 15. Implementation milestones
 
-Progress: Phase 1 — Foundation completed and locally validated on 11 December 2026. Phase 2 has not started and requires explicit approval. The requirements below incorporate the approved design review and Auth.js/S3 transfer decisions. Proceed milestone by milestone with explicit approval before the next phase.
+Progress: Phases 1 and 2 completed and locally validated on 11 December 2026. Phase 3 has not started and requires explicit approval. No cloud resources have been provisioned. The requirements below incorporate the approved design review and Auth.js/S3 transfer decisions. Proceed milestone by milestone with explicit approval before the next phase.
 
-Security, lifecycle guards and relevant tests belong to the phase that introduces the behavior. Phase 7 broadens evaluation and adversarial coverage; it is not the first security checkpoint. Phase 6 completes the replacement/deletion experience, building on invariants established in Phases 2–4.
+Current user-directed workflow: implement runtime security/lifecycle guards during their owning milestones, but defer all automated test authoring and execution until after MVP deployment. Test files, configs, scripts and test-only dependencies were removed. Linting, strict types, formatting, builds, runtime health checks and manual review remain required. Phase 7 deploys the MVP after explicit approval; Phase 8 adds automated coverage afterward. No deployment or provisioning is authorized by this schedule change.
+
+Milestone labels belong in this roadmap and progress records, not in source filenames, configuration types, variables or code comments. Use shadcn/ui for frontend components.
 
 ### Phase 1 — Foundation
 
@@ -650,32 +653,39 @@ Status: complete (11 December 2026).
 - [x] Configure strict TypeScript, ESLint and Prettier.
 - [x] Configure local Docker PostgreSQL 16/pgvector and Redis with persistent volumes, loopback ports, health checks and restart policies.
 - [x] Add per-process environment validation, API liveness/readiness and web liveness.
-- [x] Establish Compose health gates, the one-shot pgvector migration task and a CI lint/typecheck/test/build workflow.
+- [x] Establish Compose health gates, the one-shot pgvector migration task and a CI lint/typecheck/format/build workflow.
 
 Acceptance: both applications start and database and Redis connections work — verified locally.
 
-Executed validation:
-
-- `npm run check`: ESLint, strict TypeScript for both apps, 25 unit/HTTP tests and formatting passed using Node 22.22.0.
-- `API_URL=http://localhost:4000 NEXT_TELEMETRY_DISABLED=1 npm run build`: both application builds passed.
-- `node --env-file=.env node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts`: 2 tests passed against real PostgreSQL/pgvector and Redis; unreachable-service checks returned safe 503 responses.
-- Local `docker compose up --build -d --wait`: web, API, PostgreSQL and Redis became healthy; the migration exited 0. HTTP checks confirmed the homepage and both applications' health endpoints.
-- Stopping Redis and PostgreSQL individually produced readiness 503 while liveness remained 200; both recovered without restarting the API. SIGTERM drained the API and exited 0.
-- An isolated Compose project with an intentionally failing SQL migration left the API unstarted. Temporary test resources were removed. Development services were restored and remain running locally.
-- Compose inspection confirmed loopback-only published ports and dependency/migration startup conditions. Docker builds executed `npm ci` against the root lockfile successfully.
+Historical validation (before automated tests were removed): lint, strict TypeScript, formatting, both application builds, 25 unit/HTTP tests and 2 real-service integration tests passed on Node 22.22.0. Local Compose health, dependency recovery, shutdown, loopback bindings and migration-failure gating were also observed. These results are historical; the test sources/tooling are no longer present.
 
 Scope/limitations: no authentication, application Prisma models, S3, queues, ingestion, RAG, production Compose or cloud deployment was implemented. Phase 1 uses an idempotent SQL extension bootstrap; Phase 2 must adopt it in Prisma migration history. Node 22.22+ is required; this machine's system Node 22.11 was left unchanged and checks used an isolated 22.22.0 runtime. Next.js React lint plugins currently require ESLint 9; its npm deprecation warning is documented for upgrade tracking. Local Docker validation used an isolated client configuration to bypass a stalled credential helper without changing user settings. The CI definition was checked locally through its commands, not executed on GitHub.
 
 ### Phase 2 — Authentication and storage
 
-- Integrate Auth.js with Cognito, encrypted HttpOnly sessions, CSRF-protected BFF routes, explicit server-side refresh and logout. Pin compatible supported Auth.js/Next.js versions and verify their refresh/cookie APIs before implementation.
-- Validate refresh failure/concurrency, token non-disclosure and cookie/header limits.
-- Implement JWT middleware and local user provisioning.
-- Configure Prisma migrations.
-- Implement private S3 presigning, constrained staging uploads, durable intents and canonical finalization.
-- Add lifecycle schema/locking foundations, deletion journal design and negative ownership/grant tests.
+Status: complete (11 December 2026), validated locally with mocked cloud endpoints and real PostgreSQL/Redis. Phase 3 is not started.
 
-Acceptance: authenticated users can access their own resources; unauthenticated requests fail.
+- [x] Integrate pinned Auth.js 5.0.0-beta.32 with Next.js 16.5.1 and Cognito; encrypted HttpOnly cookie sessions, PKCE/state/nonce, explicit server-side refresh, absolute eight-hour sessions and provider logout/revocation.
+- [x] Add an allowlisted BFF, safe session responses, refreshed-cookie propagation, origin/CSRF protection, bounded cookie/body/response sizes and web-only environment forwarding.
+- [x] Validate refresh success/expiry/failure/concurrency, token non-disclosure, logout and cookie limits against real Auth.js handlers.
+- [x] Implement Cognito access-JWT verification and idempotent verified-sub user provisioning using a matching verified userInfo email.
+- [x] Configure Prisma schema/client/migrations, adopt existing pgvector without reset, enforce same-document version pointers and gate local application startup on successful migrations.
+- [x] Implement private S3 POST/GET presigning, encrypted staging, durable quota/idempotency intents, frozen-source canonical copies, attempt leases/fencing and internal PENDING-version finalization.
+- [x] Add protected owned-document reads and READY-only file grants, shared Redis grant budgets, durable cleanup/deletion-journal schema/adapter foundations with ownership and concurrency guards (automated coverage now deferred).
+
+Acceptance: authenticated requests access their own resources; unauthenticated and foreign-resource requests fail. Prior local fixture/HTTP validation is recorded below; repeatable automated coverage is now deferred.
+
+Historical validation (before automated tests were removed): lint/types/format, all workspace builds, 51 unit/security tests and 21 real PostgreSQL/Redis integration tests passed. Offline OAuth/JWT/session fixtures covered PKCE/state/nonce, refresh/logout/cookie boundaries and tenant ownership; database/storage cases covered constraints, quotas, finalization and partial failures. Fresh/idempotent migrations, local Compose and HTTP readiness/authorization smoke checks passed. The dependency audit reported zero vulnerabilities. These are historical observations, not a currently available automated suite.
+
+Current validation commands: `npm run check`, `WEB_URL=https://localhost:3000 NEXT_TELEMETRY_DISABLED=1 npm run build`, and the dependency audit. Automated coverage will be reintroduced only in Phase 8 after MVP deployment and explicit approval.
+
+Boundaries and limitations:
+
+- No cloud provisioning, production deployment, commit or push was performed. Hosted Cognito registration/login/recovery and real S3 transfers, IAM, encryption/CORS policy and Vercel/Nginx behavior require a separately authorized existing-resource run; they were not claimed as tested.
+- Auth.js v5 remains a beta; its exact version is pinned and exercised in fixtures. Refresh-token rotation remains disabled as designed; enabling it requires shared coordination. Existing JWTs/presigned grants cannot be recalled immediately.
+- Upload reservation/finalization services remain internal. No public upload initiation/completion routes, queue worker, reconciler, PDF validation, embeddings or READY activation were implemented. Phase 3 must orchestrate/reconcile the durable intents and validate actual canonical PDF bytes before activation; expired FINALIZING intents keep their quota slot until resolved.
+- Cleanup/deletion-journal tables and S3 writer are foundations, not a complete deletion/backup-recovery workflow. Conversation/source dependency tables and locking participation remain their later milestones. Production capacity, backup recovery and full deployed cookie limits are unverified.
+- The GitHub CI definition now runs static/build/audit/readiness checks without automated tests; GitHub-hosted CI was not run. The system Node installation and user Docker settings were unchanged.
 
 ### Phase 3 — Document ingestion
 
@@ -684,7 +694,7 @@ Acceptance: authenticated users can access their own resources; unauthenticated 
 - Implement PDF extraction and table handling.
 - Implement chunking and batch embeddings.
 - Persist vectors and processing status using fenced attempts and atomic publication.
-- Test duplicate delivery, partial failures, stale attempts, cancelled uploads and deletion guards introduced in this phase.
+- Implement duplicate-delivery, partial-failure, stale-attempt, cancellation and deletion guards; retain their automated regression cases for Phase 8.
 
 Acceptance: uploading a supported PDF creates searchable chunks without blocking the API.
 
@@ -695,17 +705,17 @@ Acceptance: uploading a supported PDF creates searchable chunks without blocking
 - Implement prompt construction.
 - Implement structured answer generation.
 - Validate citations and persist conversations with direct/inherited dependencies and atomic answer commits.
-- Test ownership, ungrounded answers, citation mismatches and lifecycle changes during generation.
+- Implement ownership, abstention, citation and lifecycle guards; retain their automated regression cases for Phase 8.
 
 Acceptance: known questions receive grounded answers; unsupported questions trigger abstention.
 
 ### Phase 5 — Frontend
 
-- Build authentication integration.
+- Build authentication integration using shadcn/ui components.
 - Build document management interface.
 - Build chat interface.
 - Implement citation and PDF source viewer using expiring direct S3 grants.
-- Test no-store behavior, expired grants, source-unavailable states and CSRF-protected controls.
+- Review no-store behavior, expired grants, source-unavailable states and CSRF-protected controls manually; automate coverage in Phase 8.
 
 Acceptance: complete upload-to-answer workflow works through the browser.
 
@@ -718,39 +728,39 @@ Acceptance: complete upload-to-answer workflow works through the browser.
 
 Acceptance: replacement and deletion commit ordering prevents stale answer persistence; application access and new grants are revoked immediately, existing S3 grants expire within the documented window, and eventual physical cleanup is verified.
 
-### Phase 7 — Testing and security
+### Phase 7 — MVP deployment and documentation
 
-- Unit tests for chunking, ranking and citation validation.
-- Integration tests for ownership and retrieval.
-- Test concurrent replacement and deletion.
-- Test worker retries.
-- Test malicious PDFs.
-- Test long documents and supported tables.
+- Complete local Docker Compose setup and production API/worker Dockerfiles.
+- Configure production Docker Compose, successful migration gates and dependency readiness.
+- Deploy Next.js to Vercel and backend services to AWS EC2 only after explicit deployment/provisioning approval.
+- Configure Nginx, HTTPS/certificate renewal, Cognito callback/logout URLs, environment secrets and restricted CORS.
+- Configure resource limits, encrypted off-instance backups, deletion-journal retention and recovery/rollback procedures.
+- Run lint/type/format/build/audit checks and manually review the deployed upload-to-answer workflow.
+- Write setup/architecture documentation, record genuine AI mistakes and prepare the demo walkthrough.
+- Keep deferred automated coverage explicit; deployment does not imply that those cases have passed.
 
-Acceptance: all critical tests pass with observed evidence.
+Acceptance: the approved MVP is deployed and its core workflow is manually reviewed; reviewers can run it locally. Automated tests remain scheduled after deployment.
 
-### Phase 8 — Deployment and documentation
+### Phase 8 — Post-deployment testing and security evaluation
 
-- Complete local Docker Compose setup.
-- Create production Dockerfiles for the API and worker.
-- Configure production Docker Compose.
-- Deploy Next.js frontend to Vercel.
-- Deploy backend services to AWS EC2.
-- Configure Nginx and HTTPS.
-- Configure production Cognito callback and logout URLs.
-- Configure environment variables and restricted CORS.
-- Verify end-to-end production functionality only after explicit deployment approval.
-- Execute local capacity tests, encrypted off-instance backup/restore and deletion-journal reconciliation drills before production acceptance.
-- Verify migration failure gates, shutdown/recovery, certificate renewal and schema-compatible application rollback.
-- Write README and architecture documentation.
-- Record actual AI mistakes and corrections.
-- Prepare demo walkthrough.
+Status: deferred until after MVP deployment and explicit approval. Do not implement this work or install its packages now.
 
-Acceptance: the deployed application works end-to-end, and reviewers can also run the application locally using Docker Compose.
+- Reintroduce appropriate test tools/packages and automated CI commands.
+- Add unit tests for configuration, chunking, ranking, citation validation and storage/session boundaries.
+- Add integration/negative authorization tests for tenant isolation, retrieval, document replacement/deletion and concurrent finalization.
+- Cover Auth.js refresh/logout/cookie/CSRF behavior and Cognito/S3/OpenAI failures with mocked external services.
+- Cover BullMQ retries, duplicate jobs, stale workers, Redis loss and cleanup/reconciliation races.
+- Evaluate supported tables, long documents, adversarial PDFs, prompt injection and insufficient evidence.
+- Execute capacity/load measurements, migration-failure recovery, certificate renewal and timed deletion-safe backup/restore drills.
+- Run the RAG evaluation set and report observed correctness, citations, abstention, retrieval recall and latency.
+
+Acceptance: critical automated coverage passes with executed evidence and remaining limitations documented. Do not run destructive cases against live user data.
 
 Phase completion is determined by acceptance criteria and executed validation, without fixed time estimates. Do not remove security or consistency requirements to accelerate delivery.
 
-## 16. Testing requirements
+## 16. Deferred testing backlog — after MVP deployment
+
+All automated test requirements in this document belong to Phase 8. Do not write tests, fixtures, runner configuration, test scripts or install test-only packages during current MVP implementation. The existing suite has been removed by user instruction. Preserve runtime security behavior and use lint/type/format/build checks plus manual review now. Reintroduce automated coverage only after deployment and explicit milestone approval.
 
 Create representative PDF fixtures:
 
@@ -845,7 +855,7 @@ MAX_JOB_ATTEMPTS=3
 - For Compose, override DATABASE_URL and REDIS_URL to use postgres and redis service hostnames; Next.js API_URL uses the api service hostname locally. Browser-facing S3 URLs must be reachable from the browser.
 - Production uses NODE_ENV=production, the Vercel/custom frontend origin for WEB_URL, and https://api.your-domain.com for server-only API_URL. Restrict origins to explicitly approved hosts, including any intentionally supported previews; never allow all Vercel preview origins.
 - Production S3 access uses EC2 IAM roles/default credential provider chain with no static AWS credential values. Local developers may use their own AWS profile/temporary credentials; shared production resources must not be required for tests. Mock Cognito, S3 and OpenAI in automated tests and clearly document real-service requirements for a manual end-to-end run.
-- Add validated limits for request/LLM/context tokens, timeouts, parser resources, backlog, rate/spend budgets and cleanup grace periods during the owning milestone. All limits need a single documented default and configuration-boundary tests.
+- Add validated limits for request/LLM/context tokens, timeouts, parser resources, backlog, rate/spend budgets and cleanup grace periods during the owning milestone. All limits need a single documented default; configuration-boundary tests are deferred to Phase 8.
 
 Never commit actual credentials or expose server secrets through NEXT_PUBLIC variables.
 
@@ -917,18 +927,18 @@ docker compose -f docker-compose.prod.yml up -d --build
 - Run Prisma migrations before starting application services.
 - Enable Redis AOF persistence.
 - Configure Redis with a noeviction memory policy for BullMQ.
-- Produce daily encrypted database backups to private off-instance S3 storage with restricted credentials and a 7-day retention target. Initial recovery objectives: RPO at most 24 hours for application data; RTO at most 4 hours, subject to a measured restore drill. These are acceptance targets, not achieved results.
+- Produce daily encrypted database backups to private off-instance S3 storage with restricted credentials and a 7-day retention target. Initial recovery objectives: RPO at most 24 hours for application data; RTO at most 4 hours, subject to a measured restore drill. These are recovery targets, not achieved results; timed automated recovery drills are deferred to Phase 8.
 - Preserve deletion journal entries beyond all restorable backups (initially at least 8 days; extend if backup retention grows). Recovery reconciles the independent journal plus incomplete CleanupTask/UploadIntent rows, revokes stale grants by waiting out their lifetime, and validates no deleted source or derived answer is served before opening traffic. A journal unavailable or inconsistent with backups blocks recovery acceptance.
 - Include health checks and restart policies. Gate API/worker startup on healthy PostgreSQL/Redis and successful completion of one Prisma migration task; failed migrations block startup. Use a separate migration database role and a restricted runtime role.
 - Implement reconnect/backoff after runtime dependency failures; startup ordering alone does not provide recovery. Define API readiness separately from external AI availability and monitor worker/reconciler liveness and queue age.
 
 ### Release and operations acceptance
 
-- Build API/worker from the same pinned, tested image; use separate commands. Run containers as non-root, cap CPU/memory/temp disk, rotate logs and monitor host disk. Persistent volumes alone are not backups.
+- Build API/worker from the same pinned, validated image; use separate commands. Run containers as non-root, cap CPU/memory/temp disk, rotate logs and monitor host disk. Persistent volumes alone are not backups.
 - Use graceful shutdown: stop accepting requests/work, allow a bounded drain, then terminate safely. Recover abandoned leases and partial work after restart.
 - Pin PostgreSQL/pgvector, Redis and Node versions. Run migrations once with an explicit failure gate, verify readiness, then accept traffic. Use backward-compatible schema changes and document restore/forward-fix procedures; reverting an image does not undo a migration.
-- Persist certificate state, automate Let's Encrypt renewal and Nginx reload, and test renewal. Define the initial certificate bootstrap so Nginx does not require a nonexistent certificate to start.
-- Run local load tests combining maximum supported PDFs and chat before selecting the EC2 size. Start worker concurrency at 1 and define measured safe memory, connection, latency and queue-age budgets. Exact vector search remains the initial strategy; change indexing only when measurements justify it.
+- Persist certificate state, automate Let's Encrypt renewal and Nginx reload, and schedule automated renewal coverage in Phase 8. Define the initial certificate bootstrap so Nginx does not require a nonexistent certificate to start.
+- Configure conservative resource limits for the initial EC2 size; run combined PDF/chat load evaluation in Phase 8. Start worker concurrency at 1 and define measured safe memory, connection, latency and queue-age budgets. Exact vector search remains the initial strategy; change indexing only when measurements justify it.
 - Monitor sanitized errors, queue age/failures, cleanup lag, stale leases, AI usage/spend, database connections, backup age, certificate expiry and host CPU/memory/disk. Set actionable alerts without logging document content, prompts, credentials or presigned query strings.
 - Production deployment, provisioning, committing and pushing each still require explicit approval. Updating this plan authorizes no cloud action.
 
@@ -978,7 +988,7 @@ The project is complete when:
 - Cross-user access is prevented.
 - Replaced documents cannot supply stale answers.
 - Deleted documents are immediately unavailable through application authorization; no new grants are issued, existing grants have bounded expiry, and eventual source/derived-data cleanup and backup/provider retention limits are documented and verified.
-- Critical tests pass.
+- Critical automated coverage passes in the post-deployment Phase 8 milestone.
 - Application setup is reproducible, release/migration failures are handled, and capacity plus deletion-safe backup recovery have observed validation evidence.
 - README explains decisions, trade-offs and risks.
 - Repository contains meaningful commit history.
@@ -1007,9 +1017,9 @@ A temporarily unavailable answer is preferable to a confidently incorrect or una
 
 Approved direction: retain the modular monolith, existing TypeScript/npm stack, PostgreSQL/pgvector/Prisma, BullMQ/Redis, Cognito, S3, OpenAI, Vercel and single-EC2 Docker Compose deployment. Add Auth.js as the requested session integration; no new hosting service or RAG framework is introduced.
 
-The design now specifies atomic answer/lifecycle commits, transitive provenance, unavailable historical citations, durable upload/queue recovery, fenced worker attempts, per-phase security tests, bounded file grants, deletion-safe recovery and operational acceptance criteria. These are requirements, not implemented or tested guarantees.
+The design specifies atomic answer/lifecycle commits, transitive provenance, unavailable historical citations, durable upload/queue recovery, fenced worker attempts, post-deployment security tests, bounded file grants, deletion-safe recovery and operational acceptance criteria. Phase 2 implements authentication and storage foundations only; ingestion, RAG, deletion workflows and production guarantees remain later requirements.
 
-Before a milestone is complete, record executed validation and remaining limitations. Before production approval, demonstrate refresh concurrency/cookie limits, staging replay/late-write cleanup, answer/deletion races, measured instance capacity, certificate renewal and a timed deletion-safe restore. Keep the original single-instance availability limitation explicit.
+Before a milestone is complete, record executed validation and remaining limitations. Before MVP deployment approval, review implemented security/lifecycle behavior and current lint/type/format/build/readiness evidence. Automated concurrency, replay, failure, load and recovery coverage belongs to the post-deployment Phase 8 milestone. Keep the original single-instance availability limitation explicit.
 
 ### Follow-up review
 
@@ -1017,7 +1027,7 @@ Before a milestone is complete, record executed validation and remaining limitat
 - Architecture: the BFF handles only bounded JSON and server-managed Cognito tokens; constrained S3 staging grants plus canonical copies avoid Vercel PDF payload limits and post-ingestion upload replay. Grant issuance is ordered against deletion, with existing-capability limits disclosed.
 - Deployment: the existing Vercel/single-EC2 topology is retained. Migration gates, certificate renewal, resource limits, backup retention and deletion-safe restore are acceptance criteria rather than assumed properties.
 - Remaining trade-offs: non-rotating bounded Cognito refresh tokens simplify concurrent cookie refresh but provide weaker refresh-token theft containment than rotation; revisit rotation with shared coordination before broader production use. S3 grants cannot provide instant recall, single EC2 remains a single point of failure, and production capacity remains unvalidated.
-- Validation status: Phase 1 foundation checks, builds, real-service connectivity, local Compose health/migration gates and dependency recovery passed as recorded above. Authentication, upload/lifecycle security, RAG, production capacity and backup recovery remain unimplemented and unverified.
+- Validation status: Phases 1 and 2 local checks passed as recorded above, including offline OAuth/JWT/session tests and real-database storage/ownership/concurrency tests. Live cloud authentication/storage, ingestion/reconciliation, RAG, complete deletion, production capacity and backup recovery remain unverified or unimplemented at their future milestones.
 
 Reference documentation consulted for this revision:
 
@@ -1028,3 +1038,23 @@ Reference documentation consulted for this revision:
 - Vercel Function payload limits: https://vercel.com/docs/functions/limitations
 - BullMQ duplicate/stalled work and idempotency: https://docs.bullmq.io/guide/jobs/stalled and https://docs.bullmq.io/patterns/idempotent-jobs
 - Compose health and migration startup gates: https://docs.docker.com/compose/how-tos/startup-order/
+
+### Current workflow revision
+
+At the user's request, removed the automated test suite and test-only packages/configuration, consolidated API environment validation into capability-named code, and adopted shadcn/ui for the frontend. Earlier test results above remain historical only. MVP deployment now precedes automated testing. Phase 3 remains pending approval; this revision does not begin ingestion or authorize cloud actions.
+
+Current revision validation: lint, strict TypeScript, formatting and all workspace builds passed. No automated tests were written or executed. Test-only packages are absent from the npm dependency tree. A local Docker refresh failed with a BuildKit storage I/O error; the host reports low disk space. Docker data was left untouched and a host-only UI preview was used instead.
+
+### Authentication review and backend organization follow-up
+
+Implemented the four review corrections: production API HTTPS validation with exact loopback exceptions, sign-in/sign-out redirect separation, invalid JWT versus verifier-outage status handling, and API development environment filtering. Backend auth/document/health routers and handlers now live in domain files; validation is separate from handlers and services retain business logic. `app.ts` composes middleware and routers. The technology stack and deployment architecture are unchanged.
+
+Validation: lint, strict TypeScript, formatting and all workspace production builds passed on Node 22.22.0. The initial build hit the sandbox IPC-socket restriction; rerunning with the required local socket access succeeded. No automated tests were added or executed. Live Cognito/S3 validation remains pending external configuration. Phase 3, cloud provisioning and deployment have not started.
+
+### API-owned database follow-up
+
+Moved the Prisma schema, existing migration history, CLI configuration, extension bootstrap SQL and database client integration into `apps/api`. The API owns Prisma dependencies directly; imports, npm workspace scripts, Docker installation inputs, Compose migration command and generated-code exclusions now use the API layout. Root `db:generate`/`db:migrate` commands remain available, with `db:validate` added for schema validation. No migration SQL or database lifecycle behavior was changed. Phase 3 remains unstarted; no cloud actions are authorized.
+
+Validation: Node 22.22.0 lint/strict type/format checks, API and web production builds, Prisma generation/schema validation, npm clean-install dry run and Compose configuration validation passed. The dependency audit reported zero vulnerabilities. Migration SQL and the migration lock file are byte-for-byte unchanged. Docker verification subsequently passed after the daemon became available: all Compose images built, the API-owned Prisma client generated during container installation, and the refreshed stack reached healthy status with existing PostgreSQL/Redis volumes. The migration task exited 0 with no pending migrations, Prisma reported the schema up to date, and the API compiled inside its container. HTTP checks returned 200 for API liveness/readiness, web liveness/home/session and 401 for unauthenticated API/BFF profile requests. PostgreSQL and Redis readiness were both up. No automated tests were added or run. Phase 3 remains unstarted.
+
+Docker follow-up: the applied migration checksum matches the relocated SQL file, pgvector remains version 0.8.1, and the rebuilt image contains the API-generated client without the removed database workspace. Local services are left running. This verifies local startup and unauthenticated boundaries; hosted Cognito/S3 workflows and deferred automated coverage remain unverified. No Phase 3 work or cloud actions were performed.

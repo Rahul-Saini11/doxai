@@ -8,3 +8,5 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 npm-debug.log*
+
+apps/api/src/infrastructure/database/generated/

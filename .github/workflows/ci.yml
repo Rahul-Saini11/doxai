@@ -1,4 +1,4 @@
-name: Foundation checks
+name: Project checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -11,20 +11,18 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
-        env:
-          API_URL: http://localhost:4000
-          NEXT_TELEMETRY_DISABLED: 1
       - name: Configure isolated local services
         run: cp .env.example .env
+      - run: npm ci
+      - run: npm run check
+      - run: npm audit --audit-level=high
+      - run: npm run build
+        env:
+          WEB_URL: https://localhost:3000
+          API_URL: http://localhost:4000
+          NEXT_TELEMETRY_DISABLED: 1
       - name: Start and verify Compose
         run: docker compose up --build -d --wait
-      - run: npm run test:integration
-        env:
-          DATABASE_URL: postgresql://doxai:REPLACE_WITH_LOCAL_PASSWORD@localhost:5432/doxai
-          REDIS_URL: redis://localhost:6379
       - name: Show service status
         if: failure()
         run: docker compose ps -a

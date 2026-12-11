@@ -5,3 +5,5 @@ package-lock.json
 **/dist
 coverage
 **/next-env.d.ts
+
+apps/api/src/infrastructure/database/generated/
