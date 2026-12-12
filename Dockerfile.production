@@ -1,0 +1,30 @@
+# API, worker and one-shot migrations use this same image.
+FROM node:22.22.0-bookworm-slim AS build
+RUN apt-get update && apt-get install --no-install-recommends -y openssl && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY apps/api/prisma apps/api/prisma
+COPY apps/api/prisma.config.ts apps/api/prisma.config.ts
+# Include the migration CLI/build tools even when Prisma is a dev dependency.
+# Do not install the unrelated frontend workspace in the backend image.
+RUN --mount=type=cache,target=/root/.npm npm ci --include=dev --workspace=@doxai/api --include-workspace-root --fetch-retries=3 --maxsockets=5
+COPY apps/api/tsconfig*.json apps/api/
+COPY apps/api/src apps/api/src
+RUN npm run build --workspace=@doxai/api
+
+FROM node:22.22.0-bookworm-slim AS runtime
+RUN apt-get update && apt-get install --no-install-recommends -y openssl && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+ENV NODE_ENV=production
+COPY --from=build --chown=node:node /workspace/node_modules ./node_modules
+COPY --from=build --chown=node:node /workspace/package*.json ./
+COPY --from=build --chown=node:node /workspace/apps/web/package.json apps/web/package.json
+COPY --from=build --chown=node:node /workspace/apps/api/package.json apps/api/package.json
+COPY --from=build --chown=node:node /workspace/apps/api/dist apps/api/dist
+COPY --from=build --chown=node:node /workspace/apps/api/prisma apps/api/prisma
+COPY --from=build --chown=node:node /workspace/apps/api/prisma.config.ts apps/api/prisma.config.ts
+USER node
+EXPOSE 4000
+CMD ["node", "apps/api/dist/server.js"]

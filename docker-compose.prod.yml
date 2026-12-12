@@ -1,0 +1,399 @@
+name: doxai-production
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg16-bookworm
+    environment:
+      POSTGRES_USER: doxai_admin
+      POSTGRES_DB: doxai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      MIGRATION_DB_PASSWORD: ${MIGRATION_DB_PASSWORD:?Set MIGRATION_DB_PASSWORD}
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?Set RUNTIME_DB_PASSWORD}
+    command:
+      - postgres
+      - '-c'
+      - max_connections=50
+      - '-c'
+      - shared_buffers=128MB
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sql:/docker-entrypoint-initdb.d/10-doxai.sql:ro
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -U doxai_admin -d doxai
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    shm_size: 128m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+  redis:
+    image: redis:7.4.2-bookworm
+    command:
+      - redis-server
+      - '--appendonly'
+      - 'yes'
+      - '--maxmemory'
+      - 192mb
+      - '--maxmemory-policy'
+      - noeviction
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+  migrate:
+    image: ${BACKEND_IMAGE:?Set a versioned BACKEND_IMAGE}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    build:
+      context: .
+      dockerfile: Dockerfile.production
+    environment:
+      DATABASE_URL: postgresql://doxai_migrate:${MIGRATION_DB_PASSWORD:?Set MIGRATION_DB_PASSWORD}@postgres:5432/doxai
+    command:
+      - sh
+      - '-ec'
+      - >
+        npm run db:migrate --workspace=@doxai/api
+
+        node --input-type=module <<'JS'
+
+        import pg from 'pg';
+
+        const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000
+        });
+
+        try {
+          await pool.query('REVOKE ALL ON TABLE "_prisma_migrations" FROM doxai_runtime');
+        } catch {
+          console.error('Runtime grant finalization failed');
+          process.exitCode = 1;
+        } finally {
+          await pool.end();
+        }
+
+        JS
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 128
+    restart: 'no'
+  api:
+    image: ${BACKEND_IMAGE:?Set a versioned BACKEND_IMAGE}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    pull_policy: never
+    command:
+      - node
+      - '--max-old-space-size=320'
+      - apps/api/dist/server.js
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://doxai_runtime:${RUNTIME_DB_PASSWORD:?Set RUNTIME_DB_PASSWORD}@postgres:5432/doxai
+      REDIS_URL: redis://redis:6379
+      CORS_ALLOWED_ORIGINS: ${WEB_URL:?Set WEB_URL}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4.1-mini}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-20}
+      CONTEXT_TOP_K: ${CONTEXT_TOP_K:-8}
+      SEMANTIC_MAX_DISTANCE: ${SEMANTIC_MAX_DISTANCE:-0.65}
+      CHAT_MAX_QUESTION_BYTES: ${CHAT_MAX_QUESTION_BYTES:-4000}
+      CHAT_MAX_QUERY_BYTES: ${CHAT_MAX_QUERY_BYTES:-6000}
+      CHAT_MAX_CONTEXT_BYTES: ${CHAT_MAX_CONTEXT_BYTES:-16000}
+      CHAT_MAX_HISTORY_BYTES: ${CHAT_MAX_HISTORY_BYTES:-6000}
+      CHAT_MAX_INPUT_BYTES: ${CHAT_MAX_INPUT_BYTES:-30000}
+      CHAT_MAX_OUTPUT_TOKENS: ${CHAT_MAX_OUTPUT_TOKENS:-1200}
+      CHAT_HISTORY_TURNS: ${CHAT_HISTORY_TURNS:-3}
+      CHAT_TIMEOUT_MS: ${CHAT_TIMEOUT_MS:-45000}
+      AI_CALL_TIMEOUT_MS: ${AI_CALL_TIMEOUT_MS:-10000}
+      CHAT_LIMIT_PER_MINUTE: ${CHAT_LIMIT_PER_MINUTE:-10}
+      CHAT_TOKENS_PER_USER_DAY: ${CHAT_TOKENS_PER_USER_DAY:-1000000}
+      MAX_CONCURRENT_CHATS: ${MAX_CONCURRENT_CHATS:-4}
+      MAX_CONCURRENT_CHATS_PER_USER: ${MAX_CONCURRENT_CHATS_PER_USER:-1}
+      MAX_CONVERSATIONS_PER_USER: ${MAX_CONVERSATIONS_PER_USER:-50}
+      MAX_TURNS_PER_CONVERSATION: ${MAX_TURNS_PER_CONVERSATION:-100}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:?Set COGNITO_USER_POOL_ID}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:?Set COGNITO_CLIENT_ID}
+      COGNITO_CLIENT_SECRET: ${COGNITO_CLIENT_SECRET:?Set COGNITO_CLIENT_SECRET}
+      AUTH_COOKIE_SECRET: ${AUTH_COOKIE_SECRET:?Set AUTH_COOKIE_SECRET in .env}
+      AUTH_CSRF_SECRET: ${AUTH_CSRF_SECRET:?Set AUTH_CSRF_SECRET in .env}
+      WEB_URL: ${WEB_URL:?Set WEB_URL}
+      API_ORIGIN: ${API_ORIGIN:?Set API_ORIGIN}
+      TRUST_PROXY_CIDRS: 172.30.90.10/32
+      AUTH_LOGIN_MAX_AGE_SECONDS: ${AUTH_LOGIN_MAX_AGE_SECONDS:-28800}
+      AUTH_REFRESH_MAX_AGE_SECONDS: ${AUTH_REFRESH_MAX_AGE_SECONDS:-86400}
+      AUTH_PROVIDER_TIMEOUT_MS: ${AUTH_PROVIDER_TIMEOUT_MS:-10000}
+      AUTH_MAX_LOGINS_PER_USER: ${AUTH_MAX_LOGINS_PER_USER:-10}
+      AWS_REGION: ${AWS_REGION:?Set AWS_REGION}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:?Set AWS_S3_BUCKET}
+      MAX_PENDING_INGESTIONS: ${MAX_PENDING_INGESTIONS:-100}
+      MAX_PENDING_INGESTIONS_PER_USER: ${MAX_PENDING_INGESTIONS_PER_USER:-5}
+      UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-10}
+      MAX_JOB_ATTEMPTS: ${MAX_JOB_ATTEMPTS:-3}
+      MAX_FILE_SIZE_BYTES: ${MAX_FILE_SIZE_BYTES:-25000000}
+      MAX_DOCUMENTS_PER_USER: ${MAX_DOCUMENTS_PER_USER:-50}
+      UPLOAD_GRANT_TTL_SECONDS: ${UPLOAD_GRANT_TTL_SECONDS:-300}
+      DOWNLOAD_GRANT_LIMIT_PER_MINUTE: ${DOWNLOAD_GRANT_LIMIT_PER_MINUTE:-30}
+      DOWNLOAD_GRANT_TTL_SECONDS: ${DOWNLOAD_GRANT_TTL_SECONDS:-60}
+      DEPENDENCY_TIMEOUT_MS: ${DEPENDENCY_TIMEOUT_MS:-2000}
+      SHUTDOWN_TIMEOUT_MS: ${SHUTDOWN_TIMEOUT_MS:-10000}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+      - proxy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - '-e'
+        - >-
+          fetch('http://localhost:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 5s
+      timeout: 4s
+      retries: 15
+      start_period: 10s
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    stop_grace_period: 35s
+    restart: unless-stopped
+  worker:
+    image: ${BACKEND_IMAGE:?Set a versioned BACKEND_IMAGE}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    pull_policy: never
+    command:
+      - node
+      - '--max-old-space-size=320'
+      - apps/api/dist/workers/main.js
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://doxai_runtime:${RUNTIME_DB_PASSWORD:?Set RUNTIME_DB_PASSWORD}@postgres:5432/doxai
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      AWS_REGION: ${AWS_REGION:?Set AWS_REGION}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:?Set AWS_S3_BUCKET}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      MAX_FILE_SIZE_BYTES: ${MAX_FILE_SIZE_BYTES:-25000000}
+      MAX_PDF_PAGES: ${MAX_PDF_PAGES:-300}
+      MAX_EXTRACTED_CHARACTERS: ${MAX_EXTRACTED_CHARACTERS:-2000000}
+      MAX_DOCUMENT_TOKENS: ${MAX_DOCUMENT_TOKENS:-100000}
+      MAX_EMBEDDING_TOKENS_PER_USER_DAY: ${MAX_EMBEDDING_TOKENS_PER_USER_DAY:-200000}
+      MAX_CHUNKS_PER_DOCUMENT: ${MAX_CHUNKS_PER_DOCUMENT:-500}
+      CHUNK_SIZE: ${CHUNK_SIZE:-600}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-100}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      MAX_JOB_ATTEMPTS: ${MAX_JOB_ATTEMPTS:-3}
+      PDF_PARSE_TIMEOUT_MS: ${PDF_PARSE_TIMEOUT_MS:-30000}
+      PDF_PARSE_MEMORY_MB: ${PDF_PARSE_MEMORY_MB:-256}
+      INGESTION_LEASE_SECONDS: ${INGESTION_LEASE_SECONDS:-60}
+      INGESTION_TIMEOUT_MS: ${INGESTION_TIMEOUT_MS:-300000}
+      RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-15000}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - apps/api/dist/workers/health.js
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+    stop_grace_period: 35s
+    restart: unless-stopped
+  nginx:
+    image: nginxinc/nginx-unprivileged:1.28.0-alpine
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      API_HOST: ${API_HOST:?Set API_HOST}
+      NGINX_ENVSUBST_FILTER: ^API_HOST$
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /etc/nginx/conf.d:uid=101,gid=101,mode=0755
+    mem_limit: 64m
+    cpus: 0.5
+    pids_limit: 64
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - certificates:/etc/letsencrypt:ro
+      - acme:/var/www/acme:ro
+    ports:
+      - ${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:8080
+      - ${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:8443
+    networks:
+      proxy:
+        ipv4_address: 172.30.90.10
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/healthz
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  nginx-bootstrap:
+    image: nginxinc/nginx-unprivileged:1.28.0-alpine
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      API_HOST: ${API_HOST:?Set API_HOST}
+      NGINX_ENVSUBST_FILTER: ^API_HOST$
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /etc/nginx/conf.d:uid=101,gid=101,mode=0755
+    mem_limit: 64m
+    cpus: 0.5
+    pids_limit: 64
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    profiles:
+      - bootstrap
+    volumes:
+      - ./nginx/bootstrap.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - acme:/var/www/acme:ro
+    ports:
+      - ${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:8080
+    networks:
+      - proxy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8080/healthz
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  certbot:
+    image: certbot/certbot:v5.1.0
+    profiles:
+      - maintenance
+    environment:
+      API_HOST: ${API_HOST:?Set API_HOST}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL}
+    volumes:
+      - certificates:/etc/letsencrypt
+      - acme:/var/www/acme
+    tmpfs:
+      - /var/lib/letsencrypt
+      - /var/log/letsencrypt
+    networks:
+      - proxy
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+networks:
+  backend: {}
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.90.0/24
+volumes:
+  postgres_data: {}
+  redis_data: {}
+  certificates: {}
+  acme: {}

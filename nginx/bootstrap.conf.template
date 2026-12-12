@@ -1,0 +1,12 @@
+server {
+    listen 8080 default_server;
+    server_name ${API_HOST};
+    server_tokens off;
+    access_log off;
+    error_log /dev/stderr crit;
+    client_max_body_size 16k;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/acme; }
+    location = /healthz { return 200 'certificate bootstrap only\n'; }
+    # Never expose authentication or application traffic before HTTPS is ready.
+    location / { return 503; }
+}

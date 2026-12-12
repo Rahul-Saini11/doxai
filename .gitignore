@@ -5,6 +5,7 @@ coverage/
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.tsbuildinfo
 .DS_Store
 npm-debug.log*
@@ -12,3 +13,9 @@ npm-debug.log*
 apps/api/src/infrastructure/database/generated/
 
 apps/web/public/pdfjs/
+
+# Local operator guide; excluded at the user's request.
+/docs/DEPLOYMENT.md
+
+# Vercel is configured in its dashboard; keep local overrides out of Git.
+/apps/web/vercel.json

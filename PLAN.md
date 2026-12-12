@@ -809,7 +809,7 @@ Executed local validation: lint/strict types/formatting, Prisma generation/schem
 
 ### Phase 6 — Versioning and deletion
 
-Status: next incomplete milestone; not started and requires separate implementation approval. Existing replacement primitives do not complete deletion, journal export, durable cleanup or lifecycle acceptance.
+Status: deferred by the user while deployment preparation proceeds. Not started; separate implementation approval is required. Document deletion stays unavailable. Existing replacement primitives do not complete deletion, journal export, durable cleanup or lifecycle acceptance.
 
 - Implement replacement workflow.
 - Prevent stale version activation.
@@ -819,6 +819,8 @@ Status: next incomplete milestone; not started and requires separate implementat
 Acceptance: replacement and deletion commit ordering prevents stale answer persistence; application access and new grants are revoked immediately, existing S3 grants expire within the documented window, and eventual physical cleanup is verified.
 
 ### Phase 7 — MVP deployment and documentation
+
+Status: deployment-file preparation authorized on 12 December 2026; local configuration validation completed as recorded in section 25. Not deployed and not complete. Cloud provisioning, actual deployment, commit and push remain separately gated. Phase 6 is explicitly deferred.
 
 - Complete local Docker Compose setup and production API/worker Dockerfiles.
 - Configure production Docker Compose, successful migration gates and dependency readiness.
@@ -1221,3 +1223,17 @@ The user explicitly approved focused regression tests as an exception to the ear
 ### Approved implementation checkpoint — 12 December 2026
 
 The user approved recording progress and committing the existing implementation with the structured-generation correction. The working tree includes the previously approved frontend workspace, custom Express/Cognito cookie authentication and the focused citation-generation fix. Section 24 records executed checks and read-only real-provider handbook verification; it does not claim full authenticated browser, semantic evaluation or broader security acceptance. The committed environment template contains placeholders only; the active local .env is excluded. Phase 6 remains the next incomplete milestone; it has not been authorized or started. No push, deployment or provisioning is included in this checkpoint.
+
+## 25. Scoped deployment-file preparation — 12 December 2026
+
+The user authorized only necessary Vercel/EC2 deployment files and instructions after reverting the earlier broader draft. No application source, business logic, Prisma schema/migration history or dependencies were changed by this preparation. The pre-existing local apps/api/package.json modification was preserved. Phase 6 remains deferred, its API route absent and its UI deletion action unavailable.
+
+Added Dockerfile.production (compiled non-root common API/worker/migration image), independent docker-compose.prod.yml, non-root Nginx HTTPS and certificate-bootstrap templates, a production environment template and PostgreSQL first-volume role initialization. Vercel workspace settings were prepared locally but are excluded from Git at the user’s request because the frontend is already deployed. A restricted runtime role cannot create schemas or access migration history; the separate migration role owns schema changes. The production stack uses bounded resources, rotating logs, AOF/noeviction Redis, private service ports, exact proxy trust and migration/dependency gates. Certificate renewal is a small host-operated deployment helper with a documented cron entry; no scheduler was installed. docs/DEPLOYMENT.md records Vercel settings, environment setup, DNS/IAM/provider prerequisites, ACME bootstrap, startup checks, renewal, controlled releases, rollback and remaining backup/monitoring acceptance.
+
+Executed local validation: production Compose configuration passed with synthetic secrets, the Linux backend image built and generated Prisma successfully, all four migrations applied to fresh disposable PostgreSQL data, and compiled API/worker became healthy. Initial migration startup failed due to missing database CREATE privilege on the migration role; API/worker remained blocked. The role grant was corrected and a fresh isolated startup passed. Runtime SQL checks confirmed data access, no database/schema CREATE, and no migration-history access; API UID was 1000. Nginx bootstrap served a local challenge and returned 503 for auth routes. A temporary self-signed certificate verified non-root certificate access, nginx -t and healthy HTTPS proxying without contacting ACME. Trusted HTTPS calls observed health 200, hidden readiness 404, CSRF bootstrap 200 with Secure/HttpOnly/SameSite=Lax cookies, allowed preflight 204, missing-CSRF/untrusted-origin 403 and oversized JSON 413. Config inspection confirmed one backend image, no API/worker/PostgreSQL/Redis published ports, and no auth keys in the worker. Certbot 5.1.0 was executable. Root lint, strict types, formatting and API/frontend production builds passed. No new automated tests or test packages were added or suites executed for this deployment preparation.
+
+Limits: real Vercel/EC2 deployment, DNS, IAM-role access, Cognito/S3/browser acceptance, public certificate issuance and renewal, resource/load evaluation, backup automation, off-instance recovery and alert delivery remain unverified or outside this file-only scope. The deployment milestone is not complete. Required encrypted backups/retention/recovery targets and monitoring are documented operational prerequisites, not claimed implemented. No cloud resources were provisioned, no existing application data was changed, and no commit/push occurred. After validation, all isolated verification containers, networks, volumes, the temporary image tag and synthetic credentials/certificate were removed; existing development services/data were not touched.
+
+Commit checkpoint: the user approved committing deployment configuration and progress records. The local docs/DEPLOYMENT.md operator guide is intentionally ignored and excluded from the commit. The pre-existing apps/api/package.json edit remains outside this commit. No push, deployment or provisioning is authorized.
+
+Push checkpoint: the user approved pushing the scoped deployment files and progress/validation records while excluding docs/DEPLOYMENT.md and apps/web/vercel.json. Both files remain local and ignored. The pre-existing apps/api/package.json edit is excluded. The user reports the frontend is already deployed on Vercel; this was not independently verified and no Vercel configuration is changed. Backend deployment and cloud provisioning remain unauthorized.
