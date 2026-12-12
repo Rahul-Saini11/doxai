@@ -27,3 +27,41 @@ export function validateUploadInput(
   if (parsed.data.size > maxSize) throw new AppError(413, 'FILE_TOO_LARGE');
   return parsed.data;
 }
+
+export const validateUploadId: RequestHandler = (req, _res, next) => {
+  if (!z.uuid().safeParse(req.params.uploadId).success)
+    throw new AppError(404, 'NOT_FOUND');
+  next();
+};
+export function validateUploadBody(
+  maxSize: number,
+  replacement = false,
+): RequestHandler {
+  return (req, res, next) => {
+    const parsed = uploadSchema.omit({ documentId: true }).safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'INVALID_UPLOAD');
+    res.locals.uploadInput = validateUploadInput(
+      {
+        ...parsed.data,
+        ...(replacement ? { documentId: String(req.params.id) } : {}),
+      },
+      maxSize,
+    );
+    next();
+  };
+}
+export const validateEmptyBody: RequestHandler = (req, _res, next) => {
+  if (
+    !z
+      .object({})
+      .strict()
+      .safeParse(req.body ?? {}).success
+  )
+    throw new AppError(400, 'INVALID_REQUEST');
+  next();
+};
+export const requireJson: RequestHandler = (req, _res, next) => {
+  if (req.method === 'POST' && !req.is('application/json'))
+    throw new AppError(415, 'JSON_REQUIRED');
+  next();
+};

@@ -10,3 +10,4 @@ COPY --chown=node:node apps/api/prisma apps/api/prisma
 COPY --chown=node:node apps/api/prisma.config.ts apps/api/prisma.config.ts
 RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 npm ci --fetch-retries=3 --maxsockets=5
 COPY --chown=node:node . .
+RUN npm run build --workspace=@doxai/api

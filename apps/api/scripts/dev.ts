@@ -8,6 +8,7 @@ const envFile = new URL('../../../.env', import.meta.url);
 const local = existsSync(envFile)
   ? parseEnv(readFileSync(envFile, 'utf8'))
   : {};
+const worker = process.argv[2] === 'worker';
 const allowed = [
   'PATH',
   'HOME',
@@ -46,12 +47,71 @@ const allowed = [
   'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
   'MAX_FILE_SIZE_BYTES',
   'MAX_DOCUMENTS_PER_USER',
+  'MAX_PENDING_INGESTIONS',
+  'MAX_PENDING_INGESTIONS_PER_USER',
+  'UPLOAD_LIMIT_PER_MINUTE',
+  'MAX_JOB_ATTEMPTS',
   'UPLOAD_GRANT_TTL_SECONDS',
   'DOWNLOAD_GRANT_TTL_SECONDS',
   'DOWNLOAD_GRANT_LIMIT_PER_MINUTE',
 ];
+const workerKeys = [
+  'OPENAI_API_KEY',
+  'OPENAI_EMBEDDING_MODEL',
+  'MAX_PDF_PAGES',
+  'MAX_EXTRACTED_CHARACTERS',
+  'MAX_DOCUMENT_TOKENS',
+  'MAX_EMBEDDING_TOKENS_PER_USER_DAY',
+  'MAX_CHUNKS_PER_DOCUMENT',
+  'CHUNK_SIZE',
+  'CHUNK_OVERLAP',
+  'EMBEDDING_BATCH_SIZE',
+  'WORKER_CONCURRENCY',
+  'PDF_PARSE_TIMEOUT_MS',
+  'PDF_PARSE_MEMORY_MB',
+  'INGESTION_LEASE_SECONDS',
+  'INGESTION_TIMEOUT_MS',
+  'RECONCILE_INTERVAL_MS',
+];
+const chatKeys = [
+  'OPENAI_API_KEY',
+  'OPENAI_EMBEDDING_MODEL',
+  'OPENAI_CHAT_MODEL',
+  'RETRIEVAL_TOP_K',
+  'CONTEXT_TOP_K',
+  'SEMANTIC_MAX_DISTANCE',
+  'CHAT_MAX_QUESTION_BYTES',
+  'CHAT_MAX_QUERY_BYTES',
+  'CHAT_MAX_CONTEXT_BYTES',
+  'CHAT_MAX_HISTORY_BYTES',
+  'CHAT_MAX_INPUT_BYTES',
+  'CHAT_MAX_OUTPUT_TOKENS',
+  'CHAT_HISTORY_TURNS',
+  'CHAT_TIMEOUT_MS',
+  'AI_CALL_TIMEOUT_MS',
+  'CHAT_LIMIT_PER_MINUTE',
+  'CHAT_TOKENS_PER_USER_DAY',
+  'MAX_CONCURRENT_CHATS',
+  'MAX_CONCURRENT_CHATS_PER_USER',
+  'MAX_CONVERSATIONS_PER_USER',
+  'MAX_TURNS_PER_CONVERSATION',
+];
+const keys = worker
+  ? [
+      ...allowed.filter(
+        (key) =>
+          !key.startsWith('COGNITO_') &&
+          ![
+            'CORS_ALLOWED_ORIGINS',
+            'PORT',
+            'DOWNLOAD_GRANT_LIMIT_PER_MINUTE',
+          ].includes(key),
+      ),
+      ...workerKeys,
+    ]
+  : [...allowed, ...chatKeys];
 const env: NodeJS.ProcessEnv = { NODE_ENV: 'development' };
-for (const key of allowed) {
+for (const key of keys) {
   const value = process.env[key] ?? local[key];
   if (value !== undefined) env[key] = value;
 }
@@ -62,7 +122,7 @@ const child = spawn(
       new URL('../../../node_modules/tsx/dist/cli.mjs', import.meta.url),
     ),
     'watch',
-    'src/server.ts',
+    worker ? 'src/workers/main.ts' : 'src/server.ts',
   ],
   {
     cwd: fileURLToPath(new URL('../', import.meta.url)),

@@ -11,7 +11,12 @@ import {
 import { validateMutation } from './security';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const allowed = new RegExp(`^(auth/me|documents|documents/${uuid}(/file)?)$`);
+const reads = new RegExp(
+  `^(auth/me|documents|documents/${uuid}(/(file|status|versions))?|uploads/${uuid}|conversations|conversations/${uuid}/messages|citations/${uuid})$`,
+);
+const writes = new RegExp(
+  `^(documents|documents/${uuid}/(versions|retry)|uploads/${uuid}/complete|conversations|conversations/${uuid}/messages)$`,
+);
 export async function proxyBackend(
   request: Request,
   path: string[],
@@ -26,10 +31,24 @@ export async function proxyBackend(
       Response.json({ error: { code: 'CSRF_REJECTED' } }, { status: 403 }),
     );
   const route = path.join('/');
+  const incoming = new URL(request.url);
+  const messagePath = new RegExp(`^conversations/${uuid}/messages$`);
+  const queryAllowed =
+    request.method === 'GET' &&
+    messagePath.test(route) &&
+    [...incoming.searchParams.keys()].every((key) => key === 'before') &&
+    incoming.searchParams.getAll('before').length === 1 &&
+    new RegExp(`^${uuid}$`).test(incoming.searchParams.get('before') ?? '');
+  const deletion =
+    request.method === 'DELETE' &&
+    new RegExp(`^conversations/${uuid}$`).test(route);
   if (
-    request.method !== 'GET' ||
-    !allowed.test(route) ||
-    new URL(request.url).search
+    !(
+      (request.method === 'GET' && reads.test(route)) ||
+      (request.method === 'POST' && writes.test(route)) ||
+      deletion
+    ) ||
+    (incoming.search && !queryAllowed)
   )
     return noStore(
       Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
@@ -64,12 +83,56 @@ export async function proxyBackend(
     );
   else {
     try {
-      const upstream = await fetcher(new URL(`/api/v1/${route}`, apiUrl), {
+      let body: string | undefined;
+      if (request.method === 'POST' || request.method === 'DELETE') {
+        if (
+          !request.headers
+            .get('content-type')
+            ?.split(';')[0]
+            ?.trim()
+            .match(/^application\/json$/i)
+        )
+          return noStore(
+            copySessionCookies(
+              session,
+              Response.json(
+                { error: { code: 'JSON_REQUIRED' } },
+                { status: 415 },
+              ),
+            ),
+          );
+        try {
+          body = await boundedBody(request);
+        } catch {
+          return noStore(
+            copySessionCookies(
+              session,
+              Response.json(
+                { error: { code: 'REQUEST_TOO_LARGE' } },
+                { status: 413 },
+              ),
+            ),
+          );
+        }
+      }
+      const upstreamUrl = new URL(`/api/v1/${route}`, apiUrl);
+      if (queryAllowed) upstreamUrl.search = incoming.search;
+      const upstream = await fetcher(upstreamUrl, {
+        method: request.method,
+        ...(body !== undefined ? { body } : {}),
         headers: {
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           Authorization: `Bearer ${resolved.accessToken}`,
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.any([
+          request.signal,
+          AbortSignal.timeout(
+            request.method === 'POST' && messagePath.test(route)
+              ? 55000
+              : 20000,
+          ),
+        ]),
         cache: 'no-store',
         redirect: 'error',
       });

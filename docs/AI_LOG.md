@@ -26,3 +26,23 @@ Record only observed AI mistakes, how they were detected and their corrections. 
 - The shared Auth.js redirect callback allowed the Cognito logout URL during sign-in; a retained callback cookie could send a new login back to logout. Restrict that destination to sign-out POSTs and reset sign-in destinations.
 - The API mapped all verifier failures to 401, including unavailable JWKS infrastructure. Distinguish recognized invalid tokens from verification outages, returning sanitized 503 for outages while denying access.
 - The API development command loaded the whole root environment, including frontend authentication secrets. Replace it with an explicit backend environment allowlist in a development launcher.
+
+## Ingestion implementation corrections
+
+- The first PDF.js integration called `destroy()` on the document proxy, which the installed PDF.js version does not expose. Strict TypeScript caught it. Save the page count and destroy the loading task instead; the manual extraction walkthrough then preserved both pages and labeled table rows.
+- The initial embedding sorter used `toSorted`, outside the configured ES2022 library definitions. Strict TypeScript rejected it; copy and sort the response array instead.
+- A compiled Docker worker health command exposed Prisma imports ending in `.ts` inside emitted JavaScript. The earlier source-based worker health check did not detect this. Set the generator's import/file extensions explicitly, compile the backend during the Docker build, and run the actual worker and its health command from emitted JavaScript. Do not rely on TypeScript compilation alone as startup evidence.
+
+## Five ingestion review findings
+
+- Tokenization still ran on the worker event loop after isolated PDF extraction. Review measured quadratic blocking on repeated-character input. Move it into the bounded child; a manual CPU-heavy PDF now times out while the parent heartbeat continues.
+- Every CSRF request rotated the shared cookie, invalidating in-flight uploads. Manual requests reproduced the mismatch. Reuse valid cookies, coalesce issuance and refresh the token for each mutation with a bounded CSRF-only retry.
+- PDF text reconstruction inserted spaces at font changes, turning “Employees” into “Employ ees”. Use actual spacing; manual extraction now preserves the word and split number “20”.
+- Overlap validation allowed values larger than the effective chunk window. The reported configuration produced CHUNK_LIMIT; validate against the shared window reserve and reject that configuration before processing.
+- Worker health was updated only after reconciliation, although cleanup could outlast the health TTL. Separate dependency health renewal from the sweep and track both promises during shutdown.
+
+## RAG implementation corrections
+
+- Initial citation-marker normalization could consume the space after a marker and merge a following uncited sentence into the cited sentence. Review caught the boundary problem; preserve a separator and manually confirm that an uncited following sentence is rejected. Quote normalization is also checked against the final length bounds, and unmatched source-marker prefixes are rejected before persistence.
+
+- Review found that counting only live conversation leases could release capacity when a conversation was deleted during generation. Track capacity in an independent expiring WorkerLease and release it in request cleanup, preserving the global/per-user bound until the provider request finishes.

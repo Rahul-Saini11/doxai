@@ -1,7 +1,9 @@
 generator client {
-  provider     = "prisma-client"
-  output       = "../src/infrastructure/database/generated"
-  moduleFormat = "esm"
+  provider               = "prisma-client"
+  output                 = "../src/infrastructure/database/generated"
+  moduleFormat           = "esm"
+  importFileExtension    = "js"
+  generatedFileExtension = "ts"
 }
 
 datasource db {
@@ -26,14 +28,17 @@ enum UploadStatus {
 }
 
 model User {
-  id         String         @id @default(uuid()) @db.Uuid
-  cognitoSub String         @unique
-  name       String
-  email      String
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
-  documents  Document[]
-  uploads    UploadIntent[]
+  id               String            @id @default(uuid()) @db.Uuid
+  cognitoSub       String            @unique
+  name             String
+  email            String
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  documents        Document[]
+  uploads          UploadIntent[]
+  ingestionBudgets IngestionBudget[]
+  chatBudgets      ChatBudget[]
+  conversations    Conversation[]
 }
 
 model Document {
@@ -56,22 +61,27 @@ model Document {
 }
 
 model DocumentVersion {
-  id                       String        @id @default(uuid()) @db.Uuid
-  documentId               String        @db.Uuid
+  id                       String           @id @default(uuid()) @db.Uuid
+  documentId               String           @db.Uuid
   versionNumber            Int
-  storageKey               String        @unique
+  storageKey               String           @unique
   storageVersionId         String?
-  ingestionAttemptId       String?       @db.Uuid
+  ingestionAttemptId       String?          @db.Uuid
   processingLeaseExpiresAt DateTime?
   fileHash                 String
   fileSize                 Int
   pageCount                Int?
-  status                   VersionStatus @default(PENDING)
+  status                   VersionStatus    @default(PENDING)
   errorMessage             String?
-  createdAt                DateTime      @default(now())
-  document                 Document      @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
-  activeFor                Document[]    @relation("ActiveVersion")
-  latestFor                Document[]    @relation("LatestVersion")
+  createdAt                DateTime         @default(now())
+  ingestionRuns            Int              @default(0)
+  chunks                   DocumentChunk[]
+  stagedChunks             IngestionChunk[]
+  messageSources           MessageSource[]
+  citations                Citation[]
+  document                 Document         @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
+  activeFor                Document[]       @relation("ActiveVersion")
+  latestFor                Document[]       @relation("LatestVersion")
 
   @@unique([documentId, versionNumber])
   @@unique([id, documentId])
@@ -95,6 +105,8 @@ model UploadIntent {
   canonicalStorageVersionId String?
   status                    UploadStatus @default(ISSUED)
   expiresAt                 DateTime
+  cleanupErrorCode          String?
+  nextCleanupAt             DateTime     @default(now())
   cleanupAfter              DateTime
   finalizeAttemptId         String?      @db.Uuid
   leaseExpiresAt            DateTime?
@@ -104,6 +116,7 @@ model UploadIntent {
   document                  Document?    @relation(fields: [documentId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([userId, idempotencyKey])
+  @@index([cleanupAfter, nextCleanupAt], map: "UploadIntent_cleanup_due_idx")
   @@index([status, expiresAt])
   @@index([documentId])
 }
@@ -130,4 +143,146 @@ model DeletionTombstone {
   deletedAt     DateTime
   cleanupTaskId String    @db.Uuid
   exportedAt    DateTime?
+}
+
+model DocumentChunk {
+  id           String                      @id @default(uuid()) @db.Uuid
+  versionId    String                      @db.Uuid
+  chunkIndex   Int
+  pageNumber   Int
+  content      String
+  tokenCount   Int
+  embedding    Unsupported("vector(1536)")
+  searchVector Unsupported("tsvector")?    @default(dbgenerated())
+  metadata     Json
+  createdAt    DateTime                    @default(now())
+  version      DocumentVersion             @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  citations Citation[]
+
+  @@unique([versionId, chunkIndex])
+  @@index([searchVector], type: Gin, map: "DocumentChunk_searchVector_idx")
+}
+
+model IngestionChunk {
+  versionId  String                      @db.Uuid
+  attemptId  String                      @db.Uuid
+  chunkIndex Int
+  pageNumber Int
+  content    String
+  tokenCount Int
+  embedding  Unsupported("vector(1536)")
+  metadata   Json
+  createdAt  DateTime                    @default(now())
+  version    DocumentVersion             @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@id([versionId, attemptId, chunkIndex])
+  @@index([createdAt])
+}
+
+model WorkerLease {
+  id        String   @id
+  owner     String
+  expiresAt DateTime
+}
+
+model IngestionBudget {
+  userId String   @db.Uuid
+  day    DateTime @db.Date
+  tokens Int      @default(0)
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day])
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+enum MessageStatus {
+  PENDING
+  ANSWERED
+  INSUFFICIENT_EVIDENCE
+  OUTDATED
+  FAILED
+}
+
+model Conversation {
+  id                 String    @id @default(uuid()) @db.Uuid
+  userId             String    @db.Uuid
+  title              String
+  nextTurn           Int       @default(0)
+  turnAttemptId      String?   @db.Uuid
+  turnLeaseExpiresAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages           Message[]
+
+  @@index([userId, updatedAt])
+  @@index([turnLeaseExpiresAt])
+}
+
+model Message {
+  id               String          @id @default(uuid()) @db.Uuid
+  conversationId   String          @db.Uuid
+  role             MessageRole
+  content          String
+  status           MessageStatus   @default(PENDING)
+  requestId        String?         @db.Uuid
+  requestHash      String?
+  turnNumber       Int
+  position         Int
+  userMessageId    String?         @unique @db.Uuid
+  errorCode        String?
+  createdAt        DateTime        @default(now())
+  conversation     Conversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userMessage      Message?        @relation("TurnUser", fields: [userMessageId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  assistantMessage Message?        @relation("TurnUser")
+  citations        Citation[]
+  sources          MessageSource[]
+
+  @@unique([conversationId, requestId])
+  @@unique([conversationId, turnNumber, position])
+  @@index([conversationId, status])
+}
+
+model Citation {
+  id              String          @id @default(uuid()) @db.Uuid
+  messageId       String          @db.Uuid
+  chunkId         String?         @db.Uuid
+  citationIndex   Int
+  versionId       String          @db.Uuid
+  documentName    String
+  versionNumber   Int
+  pageNumber      Int
+  quote           String
+  sourceAvailable Boolean         @default(true)
+  message         Message         @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  chunk           DocumentChunk?  @relation(fields: [chunkId], references: [id], onDelete: SetNull)
+  version         DocumentVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@unique([messageId, citationIndex])
+  @@index([versionId])
+  @@index([chunkId])
+}
+
+model MessageSource {
+  messageId String          @db.Uuid
+  versionId String          @db.Uuid
+  message   Message         @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  version   DocumentVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@id([messageId, versionId])
+  @@index([versionId, messageId])
+}
+
+model ChatBudget {
+  userId String   @db.Uuid
+  day    DateTime @db.Date
+  tokens Int      @default(0)
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day])
 }

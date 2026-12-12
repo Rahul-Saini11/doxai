@@ -1,4 +1,9 @@
+import { createConversationService } from './modules/conversations/service.js';
+import { createChatService } from './modules/chat/service.js';
+import { createCitationService } from './modules/citations/service.js';
 import { pino } from 'pino';
+import { createDocumentIngestionService } from './modules/documents/ingestion-service.js';
+import { createIngestionQueue } from './queues/ingestion.js';
 import { AppError } from './modules/errors.js';
 import { createDatabase } from './infrastructure/database/index.js';
 import { createAuthService } from './modules/auth/service.js';
@@ -23,9 +28,33 @@ async function main() {
     (token) => verifier.verify(token),
     config.COGNITO_DOMAIN,
   );
+  const storage = createPrivateStorage(config);
+  const queue = createIngestionQueue(config.REDIS_URL, config.MAX_JOB_ATTEMPTS);
+  const ingestion = createDocumentIngestionService(
+    db,
+    storage,
+    queue,
+    config,
+    async (userId) => {
+      try {
+        if (
+          !(await connections.consumeLimit(
+            `upload-actions:${userId}`,
+            config.UPLOAD_LIMIT_PER_MINUTE,
+            60,
+          ))
+        )
+          throw new AppError(429, 'RATE_LIMITED');
+      } catch (error) {
+        throw error instanceof AppError
+          ? error
+          : new AppError(503, 'RATE_LIMIT_UNAVAILABLE');
+      }
+    },
+  );
   const documents = createDocumentService(
     db,
-    createPrivateStorage(config),
+    storage,
     config.DOWNLOAD_GRANT_TTL_SECONDS,
     async (userId) => {
       try {
@@ -44,6 +73,24 @@ async function main() {
       }
     },
   );
+  const conversations = createConversationService(db, config);
+  const citations = createCitationService(db);
+  const chat = createChatService(db, config, async (userId) => {
+    try {
+      if (
+        !(await connections.consumeLimit(
+          `chat-actions:${userId}`,
+          config.CHAT_LIMIT_PER_MINUTE,
+          60,
+        ))
+      )
+        throw new AppError(429, 'RATE_LIMITED');
+    } catch (error) {
+      throw error instanceof AppError
+        ? error
+        : new AppError(503, 'RATE_LIMIT_UNAVAILABLE');
+    }
+  });
   let shuttingDown = false;
   void connections
     .connect()
@@ -55,16 +102,22 @@ async function main() {
     postgres: async () => {
       await connections.probes.postgres();
       await db.$queryRaw`SELECT id FROM "User" LIMIT 1`;
+      await db.$queryRaw`SELECT id FROM "DocumentChunk" LIMIT 1`;
+      await db.$queryRaw`SELECT id FROM "Conversation" LIMIT 1`;
     },
   };
   const app = createApp(config, probes, () => shuttingDown, {
     auth,
     documents,
+    ingestion,
+    conversations,
+    chat,
+    citations,
   });
   const server = app.listen(config.PORT, '0.0.0.0', () => {
     logger.info({ port: config.PORT }, 'API listening');
   });
-  server.requestTimeout = 10000;
+  server.requestTimeout = 30000;
   server.headersTimeout = 5000;
 
   async function shutdown() {
@@ -80,7 +133,7 @@ async function main() {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
-      await Promise.all([connections.close(), db.$disconnect()]);
+      await Promise.all([queue.close(), connections.close(), db.$disconnect()]);
       clearTimeout(deadline);
       logger.info('API stopped');
     } catch {

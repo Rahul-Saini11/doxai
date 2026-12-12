@@ -10,6 +10,16 @@ export const errorHandler: ErrorRequestHandler = (
   res,
   _next,
 ) => {
+  if (typeof error === 'object' && error !== null && 'type' in error) {
+    if (error.type === 'entity.too.large') {
+      res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
+      return;
+    }
+    if (error.type === 'entity.parse.failed') {
+      res.status(400).json({ error: { code: 'INVALID_JSON' } });
+      return;
+    }
+  }
   const known = error instanceof AppError;
   res
     .status(known ? error.status : 500)

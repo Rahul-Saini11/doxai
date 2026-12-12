@@ -10,7 +10,7 @@
     "npm": ">=10"
   },
   "scripts": {
-    "dev": "concurrently -k -n api,web \"npm run dev -w @doxai/api\" \"npm run dev -w @doxai/web\"",
+    "dev": "concurrently -k -n api,web,worker \"npm run dev -w @doxai/api\" \"npm run dev -w @doxai/web\" \"npm run worker:dev -w @doxai/api\"",
     "build": "npm run build -w @doxai/api && npm run build -w @doxai/web",
     "lint": "eslint . --max-warnings=0",
     "typecheck": "npm run typecheck --workspaces --if-present",

@@ -638,7 +638,7 @@ Include empty states, responsive layouts and accessible controls.
 
 ## 15. Implementation milestones
 
-Progress: Phases 1 and 2 completed and locally validated on 11 December 2026. Phase 3 has not started and requires explicit approval. No cloud resources have been provisioned. The requirements below incorporate the approved design review and Auth.js/S3 transfer decisions. Proceed milestone by milestone with explicit approval before the next phase.
+Progress: Phases 1 and 2 completed and locally validated on 11 December 2026. Phase 3 implementation is complete with local validation; real-provider acceptance remains pending configuration. Phase 4 implementation is complete with local validation; real-provider answer acceptance remains unverified. Phase 5 has not started. No cloud resources have been provisioned. The requirements below incorporate the approved design review and Auth.js/S3 transfer decisions. Proceed milestone by milestone with explicit approval before the next phase.
 
 Current user-directed workflow: implement runtime security/lifecycle guards during their owning milestones, but defer all automated test authoring and execution until after MVP deployment. Test files, configs, scripts and test-only dependencies were removed. Linting, strict types, formatting, builds, runtime health checks and manual review remain required. Phase 7 deploys the MVP after explicit approval; Phase 8 adds automated coverage afterward. No deployment or provisioning is authorized by this schedule change.
 
@@ -663,7 +663,7 @@ Scope/limitations: no authentication, application Prisma models, S3, queues, ing
 
 ### Phase 2 — Authentication and storage
 
-Status: complete (11 December 2026), validated locally with mocked cloud endpoints and real PostgreSQL/Redis. Phase 3 is not started.
+Status: complete (11 December 2026), validated locally with mocked cloud endpoints and real PostgreSQL/Redis.
 
 - [x] Integrate pinned Auth.js 5.0.0-beta.32 with Next.js 16.5.1 and Cognito; encrypted HttpOnly cookie sessions, PKCE/state/nonce, explicit server-side refresh, absolute eight-hour sessions and provider logout/revocation.
 - [x] Add an allowlisted BFF, safe session responses, refreshed-cookie propagation, origin/CSRF protection, bounded cookie/body/response sizes and web-only environment forwarding.
@@ -679,7 +679,7 @@ Historical validation (before automated tests were removed): lint/types/format, 
 
 Current validation commands: `npm run check`, `WEB_URL=https://localhost:3000 NEXT_TELEMETRY_DISABLED=1 npm run build`, and the dependency audit. Automated coverage will be reintroduced only in Phase 8 after MVP deployment and explicit approval.
 
-Boundaries and limitations:
+Boundaries and limitations at Phase 2 completion:
 
 - No cloud provisioning, production deployment, commit or push was performed. Hosted Cognito registration/login/recovery and real S3 transfers, IAM, encryption/CORS policy and Vercel/Nginx behavior require a separately authorized existing-resource run; they were not claimed as tested.
 - Auth.js v5 remains a beta; its exact version is pinned and exercised in fixtures. Refresh-token rotation remains disabled as designed; enabling it requires shared coordination. Existing JWTs/presigned grants cannot be recalled immediately.
@@ -689,27 +689,44 @@ Boundaries and limitations:
 
 ### Phase 3 — Document ingestion
 
-- Implement metadata-only upload initiation/completion APIs, quota reservation, reconciliation and direct browser-to-S3 uploads.
-- Configure BullMQ and workers.
-- Implement PDF extraction and table handling.
-- Implement chunking and batch embeddings.
-- Persist vectors and processing status using fenced attempts and atomic publication.
-- Implement duplicate-delivery, partial-failure, stale-attempt, cancellation and deletion guards; retain their automated regression cases for Phase 8.
+Status: implementation complete with local validation on 12 December 2026; real-provider upload-to-embedding acceptance remains unverified.
 
-Acceptance: uploading a supported PDF creates searchable chunks without blocking the API.
+- [x] Implement metadata-only upload initiation/completion, owned status/version reads and failed-ingestion retry; enable bounded CSRF-protected BFF forwarding and direct browser-to-S3 upload helper.
+- [x] Enforce quota/backlog admission and per-user upload limits; recover finalizers and pending queue submissions from durable PostgreSQL inventory.
+- [x] Configure BullMQ with one job per version, retained/reusable jobs, bounded retry backoff and a separate worker process/container.
+- [x] Implement isolated PDF text extraction, supported coordinate-aligned table reconstruction, byte/hash/page/text/resource guards and sanitized failure codes.
+- [x] Implement page-preserving token chunks and batches of 1536-dimensional OpenAI embeddings with per-user UTC-day token reservations.
+- [x] Persist attempt-scoped staged vectors and atomically publish the complete chunk set, READY status and active pointer under document/version locks and lease fencing.
+- [x] Implement stale/duplicate/retry/cancellation/deletion guards, expired-attempt recovery and repeated late-upload/orphan-copy cleanup. Automated regression coverage remains deferred to Phase 8.
+
+Acceptance: uploading a supported PDF creates searchable chunks without blocking the API. Implementation is in place; this full real-provider flow has not been executed because local Cognito/S3/OpenAI settings remain placeholders. Do not describe hosted acceptance or concurrency/failure coverage as passed.
+
+Executed validation: Prisma generation/schema validation; lint, strict types and formatting; API/web production builds; local Docker image builds; additive migration on existing volumes; source worker health; manual two-page paragraph/table extraction and page-preserving chunks; read-only vector/generated-full-text/index metadata checks; API readiness 200 with PostgreSQL/Redis up, unauthenticated upload 401 and missing-CSRF BFF upload 403. Dependency audit reported zero vulnerabilities. After correcting generated Prisma import extensions, the compiled Linux worker and health command passed; isolated PDF parsing/chunking also ran inside that container. Worker shutdown exited 0 and restart reached healthy status.
+
+Boundaries: no Phase 4 retrieval/generation/chat, full document deletion/conversation cleanup, automated suites/mocks/fixtures, cloud provisioning, deployment or commit. The upload helper is ready for the later frontend milestone; no document-management UI was added. Arbitrary PDF layouts, mixed image/text coverage, real-provider transfers/embeddings and production capacity remain unverified.
 
 ### Phase 4 — RAG and citations
 
-- Implement semantic retrieval.
-- Implement keyword retrieval and RRF.
-- Implement prompt construction.
-- Implement structured answer generation.
-- Validate citations and persist conversations with direct/inherited dependencies and atomic answer commits.
-- Implement ownership, abstention, citation and lifecycle guards; retain their automated regression cases for Phase 8.
+Status: implementation complete with local validation; real-provider grounded-answer acceptance remains unverified. Phase 5 is not started.
 
-Acceptance: known questions receive grounded answers; unsupported questions trigger abstention.
+- [x] Implement parameterized semantic retrieval scoped to owned, non-deleted, active READY versions and the selected snapshot before limiting.
+- [x] Implement PostgreSQL keyword retrieval, Reciprocal Rank Fusion, deduplication and bounded source selection.
+- [x] Build bounded question/history/source prompts that treat document data as untrusted; resolve follow-ups using eligible history without treating prior answers as evidence.
+- [x] Implement configurable structured OpenAI generation, one validation retry, fixed abstention and sanitized provider failure/cancellation handling.
+- [x] Add owned conversation CRUD/message pagination, request fingerprint/idempotency, per-conversation generation leases, rate/concurrency/day-budget guards and source-aware reads.
+- [x] Validate source IDs, quote membership and sentence/inline citation coverage; persist both messages, citation snapshots and all direct/inherited dependencies atomically after lifecycle revalidation.
+- [x] Make existing replacement finalization lock dependent conversations before document mutation and mark affected history/citations unavailable. Preserve version dependencies and nullable chunk citations for later cleanup.
+- [x] Enable bounded CSRF-protected BFF conversation/chat/citation forwarding and API-only OpenAI configuration. No frontend milestone UI was added.
+
+Acceptance: known questions receive grounded answers; unsupported questions trigger abstention. Code is implemented, but real model/hosted authentication acceptance has not been executed with the local placeholder configuration. Structural/quote validation does not establish semantic correctness or prompt-injection immunity.
+
+Executed validation: lint, strict types and formatting; Prisma generation/schema validation; API/web production builds; local Docker image builds and additive conversation/citation migration on existing volumes; up-to-date migration status and healthy compiled worker; read-only scoped semantic/keyword SQL execution; manual supported/invented/unknown/mismatched/uncited answer validation and RRF deduplication; API readiness 200, unauthenticated conversation/citation requests 401 and missing-CSRF mutation 403. Follow-up source validation and independent capacity-lease checks are recorded below. No automated suites/mocks/fixtures, cloud provisioning, deployment or commit.
+
+Boundaries: the full document/chat/source-viewer UI is Phase 5. Full physical deletion/journal/backup cleanup remains in Phase 6 and later milestones. Automated authorization, concurrency, replacement/deletion races, semantic correctness, prompt injection, provider failure and load/recovery coverage remain Phase 8 work. Real-provider acceptance is pending configuration, not claimed as passed.
 
 ### Phase 5 — Frontend
+
+Status: not started; requires explicit approval.
 
 - Build authentication integration using shadcn/ui components.
 - Build document management interface.
@@ -788,6 +805,9 @@ Test scenarios:
 - Derived answer removal.
 - Worker retry and duplicate-job handling.
 - External provider failures.
+- Global backlog admission races, per-user UTC-day embedding budget reservations and Unicode-safe chunk boundaries.
+- Conversation idempotency/conflicting payloads, expired turn/capacity leases, deletion during generation, transitive history invalidation and exact citation marker/quote coverage.
+- Compiled Prisma/PDF worker startup on Linux, parser memory/output/deadline limits and supported/unsupported table layouts.
 - Auth.js refresh success, expiry, transient failure, concurrent refresh, logout and absence of provider tokens from browser-readable sessions.
 - Cross-site mutation rejection and strict BFF forwarding.
 - Oversized/forged uploads, quota races, foreign/expired intent completion and concurrent/repeated finalization.
@@ -1017,7 +1037,7 @@ A temporarily unavailable answer is preferable to a confidently incorrect or una
 
 Approved direction: retain the modular monolith, existing TypeScript/npm stack, PostgreSQL/pgvector/Prisma, BullMQ/Redis, Cognito, S3, OpenAI, Vercel and single-EC2 Docker Compose deployment. Add Auth.js as the requested session integration; no new hosting service or RAG framework is introduced.
 
-The design specifies atomic answer/lifecycle commits, transitive provenance, unavailable historical citations, durable upload/queue recovery, fenced worker attempts, post-deployment security tests, bounded file grants, deletion-safe recovery and operational acceptance criteria. Phase 2 implements authentication and storage foundations only; ingestion, RAG, deletion workflows and production guarantees remain later requirements.
+The design specifies atomic answer/lifecycle commits, transitive provenance, unavailable historical citations, durable upload/queue recovery, fenced worker attempts, post-deployment security tests, bounded file grants, deletion-safe recovery and operational acceptance criteria. Authentication/storage and ingestion implementations are now present with the local validation recorded in their milestones; real-provider acceptance, RAG, full deletion workflows and production guarantees remain outstanding.
 
 Before a milestone is complete, record executed validation and remaining limitations. Before MVP deployment approval, review implemented security/lifecycle behavior and current lint/type/format/build/readiness evidence. Automated concurrency, replay, failure, load and recovery coverage belongs to the post-deployment Phase 8 milestone. Keep the original single-instance availability limitation explicit.
 
@@ -1039,22 +1059,46 @@ Reference documentation consulted for this revision:
 - BullMQ duplicate/stalled work and idempotency: https://docs.bullmq.io/guide/jobs/stalled and https://docs.bullmq.io/patterns/idempotent-jobs
 - Compose health and migration startup gates: https://docs.docker.com/compose/how-tos/startup-order/
 
-### Current workflow revision
+### Earlier workflow revision
 
 At the user's request, removed the automated test suite and test-only packages/configuration, consolidated API environment validation into capability-named code, and adopted shadcn/ui for the frontend. Earlier test results above remain historical only. MVP deployment now precedes automated testing. Phase 3 remains pending approval; this revision does not begin ingestion or authorize cloud actions.
 
 Current revision validation: lint, strict TypeScript, formatting and all workspace builds passed. No automated tests were written or executed. Test-only packages are absent from the npm dependency tree. A local Docker refresh failed with a BuildKit storage I/O error; the host reports low disk space. Docker data was left untouched and a host-only UI preview was used instead.
 
-### Authentication review and backend organization follow-up
+### Earlier authentication review and backend organization follow-up
 
 Implemented the four review corrections: production API HTTPS validation with exact loopback exceptions, sign-in/sign-out redirect separation, invalid JWT versus verifier-outage status handling, and API development environment filtering. Backend auth/document/health routers and handlers now live in domain files; validation is separate from handlers and services retain business logic. `app.ts` composes middleware and routers. The technology stack and deployment architecture are unchanged.
 
 Validation: lint, strict TypeScript, formatting and all workspace production builds passed on Node 22.22.0. The initial build hit the sandbox IPC-socket restriction; rerunning with the required local socket access succeeded. No automated tests were added or executed. Live Cognito/S3 validation remains pending external configuration. Phase 3, cloud provisioning and deployment have not started.
 
-### API-owned database follow-up
+### Earlier API-owned database follow-up
 
 Moved the Prisma schema, existing migration history, CLI configuration, extension bootstrap SQL and database client integration into `apps/api`. The API owns Prisma dependencies directly; imports, npm workspace scripts, Docker installation inputs, Compose migration command and generated-code exclusions now use the API layout. Root `db:generate`/`db:migrate` commands remain available, with `db:validate` added for schema validation. No migration SQL or database lifecycle behavior was changed. Phase 3 remains unstarted; no cloud actions are authorized.
 
 Validation: Node 22.22.0 lint/strict type/format checks, API and web production builds, Prisma generation/schema validation, npm clean-install dry run and Compose configuration validation passed. The dependency audit reported zero vulnerabilities. Migration SQL and the migration lock file are byte-for-byte unchanged. Docker verification subsequently passed after the daemon became available: all Compose images built, the API-owned Prisma client generated during container installation, and the refreshed stack reached healthy status with existing PostgreSQL/Redis volumes. The migration task exited 0 with no pending migrations, Prisma reported the schema up to date, and the API compiled inside its container. HTTP checks returned 200 for API liveness/readiness, web liveness/home/session and 401 for unauthenticated API/BFF profile requests. PostgreSQL and Redis readiness were both up. No automated tests were added or run. Phase 3 remains unstarted.
 
 Docker follow-up: the applied migration checksum matches the relocated SQL file, pgvector remains version 0.8.1, and the rebuilt image contains the API-generated client without the removed database workspace. Local services are left running. This verifies local startup and unauthenticated boundaries; hosted Cognito/S3 workflows and deferred automated coverage remain unverified. No Phase 3 work or cloud actions were performed.
+
+### Ingestion implementation decisions
+
+PostgreSQL now stores DocumentChunk vectors/full-text data, attempt-scoped IngestionChunk staging, renewable WorkerLease records, per-user/day IngestionBudget reservations and recurring upload cleanup scheduling/errors. Existing migration SQL was not rewritten; the new additive migration preserves existing volumes/data. User admission locks precede the global backlog-admission row and document/version locks; no external S3/OpenAI/PDF call runs under those lifecycle locks. Worker publication checks current latest-version ownership, deletion state, attempt token and unexpired lease before a single atomic commit.
+
+Terminal upload records remain cleanup inventory beyond grant expiry/transfer grace, so late external writes cannot escape subsequent sweeps. Full document-deletion CleanupTask processing and deletion-journal acknowledgment remain Phase 6 work. Retrieval must later filter owned, non-deleted documents and active READY versions; merely having chunks never grants access.
+
+### Ingestion review corrections — five findings only
+
+- Move tokenization and chunking into the existing bounded PDF child process; the worker receives validated page/chunk output and keeps its event loop available for leases and abort handling.
+- Reuse valid CSRF cookies, coalesce browser token issuance and reacquire the token for each mutation; retry only a CSRF rejection that occurs before mutation.
+- Preserve contiguous PDF word/number fragments across font changes, inserting a space only for a real gap or explicit whitespace.
+- Validate overlap against the actual `CHUNK_SIZE - 8` window using the same shared schema passed to the child.
+- Renew worker dependency health on a separate timer from reconciliation; await both during graceful shutdown.
+
+Validation: lint, strict types, formatting and API/web production builds passed. The rebuilt compiled worker reached healthy status. Manual checks preserved styled “Employees” and “20”, rejected the reported overlap configuration, and retained CSRF validity across concurrent requests. A repeated-character PDF hit a configured one-second preparation deadline in approximately one second while the parent heartbeat continued. A temporary 70-second reconciliation-lease blockage was rolled back; the worker dependency health check passed during the blockage and the health record continued to renew. No tests, fixtures, dependencies, schema migrations or additional features were added for these fixes. Real-provider acceptance remains unverified; Phase 4 and cloud provisioning remain out of scope.
+
+### RAG implementation decisions
+
+Chat admission and every answer/dependency commit lock the authenticated user row before conversation/document/version rows. Replacement discovers and locks affected conversation IDs in sorted order while holding that same user mutex, so the dependency set cannot grow before invalidation; no network/AI calls occur under those locks. Pending turn records use a conversation attempt token and bounded lease, while final answer/source/citation writes are a single lifecycle-checked transaction. Cached replay never regenerates a completed or failed turn, and changed request payloads conflict.
+
+API input/history/context limits use conservative UTF-8 byte bounds rather than CPU-heavy tokenization on the request event loop. Daily reservations cover the embedding plus the maximum two generation calls and remain charged after failures. API and worker now receive their required OpenAI secrets; Next.js remains a thin session/BFF process without the OpenAI key. Citation metadata does not issue file capabilities; the source-viewer milestone must integrate Express-authorized exact-version grants rather than rely on browser version checks. Capacity leases survive conversation deletion until the bounded in-flight request finishes or expires.
+
+Final local verification: current lint/strict-type/format checks and API/web builds passed; final Docker images compile the backend and the compiled worker is healthy. All three applied migration checksums match local SQL. Read-only history queries execute, missing conversation/citation resources return 404, and no capacity leases remain from verification. Supported citations are accepted; unknown/invented/mismatched/unclosed markers and uncited follow-on sentences are rejected in manual examples. Dependency auditing reported zero vulnerabilities. Concurrency/source-change/provider-failure semantics were reviewed in code; their automated regression coverage and real-provider answer evaluation remain explicitly deferred/unverified. Phase 5 was not started and no cloud resources were provisioned.

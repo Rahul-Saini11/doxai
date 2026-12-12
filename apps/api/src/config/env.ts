@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ingestionLimits } from './ingestion.js';
+import { chatLimits } from './chat.js';
 
 const origin = z.url().refine((value) => {
   if (!URL.canParse(value)) return false;
@@ -6,7 +8,8 @@ const origin = z.url().refine((value) => {
   return ['http:', 'https:'].includes(url.protocol) && url.origin === value;
 }, 'Must be an exact HTTP(S) origin without a path');
 
-const schema = z.object({
+const schema = ingestionLimits.extend({
+  ...chatLimits.shape,
   COGNITO_USER_POOL_ID: z.string().regex(/^[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]+$/),
   COGNITO_CLIENT_ID: z.string().min(1).max(128),
   COGNITO_DOMAIN: z
@@ -88,7 +91,18 @@ export type ApiConfig = z.infer<typeof schema>;
 export function parseApiEnv(
   env: Record<string, string | undefined>,
 ): ApiConfig {
-  const result = schema.safeParse(env);
+  const result = schema
+    .refine(
+      (c) =>
+        c.CHAT_MAX_QUERY_BYTES >= c.CHAT_MAX_QUESTION_BYTES &&
+        c.CHAT_MAX_INPUT_BYTES >= c.CHAT_MAX_QUESTION_BYTES + 2048 &&
+        c.CHAT_TOKENS_PER_USER_DAY >=
+          2 * (c.CHAT_MAX_INPUT_BYTES + c.CHAT_MAX_OUTPUT_TOKENS + 4096) +
+            c.CHAT_MAX_QUERY_BYTES +
+            1024,
+      { path: ['CHAT_MAX_INPUT_BYTES'], message: 'Inconsistent chat limits' },
+    )
+    .safeParse(env);
   if (!result.success) {
     const fields = [
       ...new Set(result.error.issues.map((issue) => issue.path[0])),

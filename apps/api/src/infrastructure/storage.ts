@@ -1,9 +1,13 @@
+import { Readable } from 'node:stream';
 import {
   S3Client,
   HeadObjectCommand,
   CopyObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
+  ListObjectVersionsCommand,
+  DeleteObjectsCommand,
+  DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -32,6 +36,13 @@ export interface PrivateStorage {
     versionId: string | null,
     authorizedAt: Date,
   ): Promise<string>;
+  read(
+    key: string,
+    versionId: string | null,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<Buffer>;
+  cleanup(key: string, keepVersionId?: string): Promise<void>;
   writeTombstone(
     id: string,
     documentId: string,
@@ -40,14 +51,17 @@ export interface PrivateStorage {
 }
 
 export function createPrivateStorage(
-  config: ApiConfig,
+  config: Pick<ApiConfig, 'AWS_REGION' | 'AWS_S3_BUCKET'> &
+    Partial<
+      Pick<ApiConfig, 'UPLOAD_GRANT_TTL_SECONDS' | 'DOWNLOAD_GRANT_TTL_SECONDS'>
+    >,
   client = new S3Client({ region: config.AWS_REGION, maxAttempts: 2 }),
 ): PrivateStorage {
   const bucket = config.AWS_S3_BUCKET;
   return {
     uploadGrant(key, size, expiresAt) {
       const remaining = Math.min(
-        config.UPLOAD_GRANT_TTL_SECONDS,
+        config.UPLOAD_GRANT_TTL_SECONDS ?? 300,
         Math.floor((expiresAt.getTime() - Date.now()) / 1000),
       );
       if (remaining < 1)
@@ -111,10 +125,95 @@ export function createPrivateStorage(
           ResponseContentDisposition: 'attachment',
         }),
         {
-          expiresIn: config.DOWNLOAD_GRANT_TTL_SECONDS,
+          expiresIn: config.DOWNLOAD_GRANT_TTL_SECONDS ?? 60,
           signingDate: authorizedAt,
         },
       ),
+    async read(key, versionId, maxBytes, signal) {
+      const response = await client.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ...(versionId ? { VersionId: versionId } : {}),
+        }),
+        { abortSignal: signal },
+      );
+      const body = response.Body;
+      if (
+        !(body instanceof Readable) ||
+        !response.ContentLength ||
+        response.ContentLength > maxBytes
+      ) {
+        if (body instanceof Readable) body.destroy();
+        throw new Error('INVALID_FILE_SIZE');
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      try {
+        for await (const chunk of body) {
+          signal.throwIfAborted();
+          const bytes = Buffer.from(chunk as Uint8Array);
+          size += bytes.length;
+          if (size > maxBytes) throw new Error('INVALID_FILE_SIZE');
+          chunks.push(bytes);
+        }
+        return Buffer.concat(chunks);
+      } finally {
+        body.destroy();
+      }
+    },
+    async cleanup(key, keepVersionId) {
+      // Exact server-owned keys only. Never sweep the deletion journal or an arbitrary prefix.
+      if (!/^(staging|documents)\/[0-9a-f-]+\/[0-9a-f-]+\.pdf$/.test(key))
+        throw new Error('INVALID_STORAGE_KEY');
+      let keyMarker: string | undefined;
+      let versionMarker: string | undefined;
+      let found = false;
+      for (let page = 0; page < 10; page++) {
+        const response = await client.send(
+          new ListObjectVersionsCommand({
+            Bucket: bucket,
+            Prefix: key,
+            MaxKeys: 500,
+            ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+            ...(versionMarker ? { VersionIdMarker: versionMarker } : {}),
+          }),
+          { abortSignal: AbortSignal.timeout(5000) },
+        );
+        const objects = [
+          ...(response.Versions ?? []),
+          ...(response.DeleteMarkers ?? []),
+        ]
+          .filter(
+            (o) =>
+              o.Key === key && o.VersionId && o.VersionId !== keepVersionId,
+          )
+          .map((o) => ({ Key: key, VersionId: o.VersionId! }));
+        if (objects.length) {
+          found = true;
+          const result = await client.send(
+            new DeleteObjectsCommand({
+              Bucket: bucket,
+              Delete: { Objects: objects, Quiet: true },
+            }),
+            { abortSignal: AbortSignal.timeout(5000) },
+          );
+          if (result.Errors?.length)
+            throw new Error('STORAGE_CLEANUP_UNAVAILABLE');
+        }
+        if (!response.IsTruncated) {
+          if (!found && !keepVersionId)
+            await client.send(
+              new DeleteObjectCommand({ Bucket: bucket, Key: key }),
+              { abortSignal: AbortSignal.timeout(5000) },
+            );
+          return;
+        }
+        keyMarker = response.NextKeyMarker;
+        versionMarker = response.NextVersionIdMarker;
+      }
+      throw new Error('STORAGE_CLEANUP_INCOMPLETE');
+    },
     async writeTombstone(id, documentId, deletedAt) {
       await client.send(
         new PutObjectCommand({
