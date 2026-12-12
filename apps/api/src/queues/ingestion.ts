@@ -25,6 +25,27 @@ export function createIngestionQueue(url: string, attempts: number) {
   });
   queue.on('error', () => {});
   return {
+    async probe(timeoutMs: number) {
+      const backend = queue.getBackend();
+      if (backend.connection.status !== 'ready')
+        throw new Error('QUEUE_UNAVAILABLE');
+      const client = await backend.client;
+      if (client.status !== 'ready') throw new Error('QUEUE_UNAVAILABLE');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          queue.getJobCounts('waiting'),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('QUEUE_UNAVAILABLE')),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async ensure(versionId: string) {
       const job = await queue.getJob(versionId);
       if (job) {

@@ -27,7 +27,16 @@ const allowed = [
   'SHUTDOWN_TIMEOUT_MS',
   'COGNITO_USER_POOL_ID',
   'COGNITO_CLIENT_ID',
-  'COGNITO_DOMAIN',
+  'COGNITO_CLIENT_SECRET',
+  'AUTH_COOKIE_SECRET',
+  'AUTH_CSRF_SECRET',
+  'AUTH_LOGIN_MAX_AGE_SECONDS',
+  'AUTH_REFRESH_MAX_AGE_SECONDS',
+  'AUTH_PROVIDER_TIMEOUT_MS',
+  'AUTH_MAX_LOGINS_PER_USER',
+  'TRUST_PROXY_CIDRS',
+  'WEB_URL',
+  'API_ORIGIN',
   'AWS_REGION',
   'AWS_S3_BUCKET',
   'AWS_ACCESS_KEY_ID',
@@ -101,8 +110,12 @@ const keys = worker
       ...allowed.filter(
         (key) =>
           !key.startsWith('COGNITO_') &&
+          !key.startsWith('AUTH_') &&
           ![
             'CORS_ALLOWED_ORIGINS',
+            'TRUST_PROXY_CIDRS',
+            'WEB_URL',
+            'API_ORIGIN',
             'PORT',
             'DOWNLOAD_GRANT_LIMIT_PER_MINUTE',
           ].includes(key),

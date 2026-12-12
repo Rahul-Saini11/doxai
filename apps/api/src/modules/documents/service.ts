@@ -22,6 +22,17 @@ const metadata = {
   latestVersionId: true,
   createdAt: true,
   updatedAt: true,
+  latestVersion: {
+    select: {
+      id: true,
+      versionNumber: true,
+      status: true,
+      fileSize: true,
+      pageCount: true,
+      errorMessage: true,
+      createdAt: true,
+    },
+  },
 } as const;
 export function createDocumentService(
   db: PrismaClient,
@@ -60,6 +71,7 @@ export function createDocumentService(
         return {
           key: document.activeVersion.storageKey,
           versionId: document.activeVersion.storageVersionId,
+          documentVersionId: document.activeVersion.id,
           at: new Date(),
         };
       });
@@ -78,6 +90,7 @@ export function createDocumentService(
         throw new AppError(503, 'STORAGE_UNAVAILABLE');
       return {
         url,
+        versionId: authorized.documentVersionId,
         expiresAt: new Date(authorized.at.getTime() + ttl * 1000).toISOString(),
       };
     },

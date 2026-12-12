@@ -11,7 +11,9 @@ import { createDocumentRouter } from './modules/documents/routes.js';
 import { createHealthRouter } from './modules/health/routes.js';
 import { createIngestionRouter } from './modules/documents/ingestion-routes.js';
 import type { DocumentIngestionService } from './modules/documents/ingestion-service.js';
-import { requireJson } from './modules/documents/validation.js';
+import type { AuthCookies } from './modules/auth/cookies.js';
+import type { createCsrf } from './modules/auth/csrf.js';
+import type { RateLimiter } from './infrastructure/rate-limits.js';
 import { createConversationRouter } from './modules/conversations/routes.js';
 import { createCitationRouter } from './modules/citations/routes.js';
 import type { ConversationService } from './modules/conversations/service.js';
@@ -25,6 +27,9 @@ export function createApp(
   isShuttingDown = () => false,
   services?: {
     auth: AuthService;
+    cookies: AuthCookies;
+    csrf: ReturnType<typeof createCsrf>;
+    consume: RateLimiter;
     documents: DocumentService;
     ingestion: DocumentIngestionService;
     conversations: ConversationService;
@@ -34,20 +39,40 @@ export function createApp(
 ) {
   const app = express();
   app.disable('x-powered-by');
+  if (config.TRUST_PROXY_CIDRS)
+    app.set(
+      'trust proxy',
+      config.TRUST_PROXY_CIDRS.split(',').map((v) => v.trim()),
+    );
   app.use(helmet());
   app.use((_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });
-  app.use(cors({ origin: config.CORS_ALLOWED_ORIGINS, credentials: false }));
+  app.use(
+    cors({
+      origin: config.CORS_ALLOWED_ORIGINS,
+      credentials: true,
+      methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
+      maxAge: 600,
+    }),
+  );
   app.use('/api/v1', createHealthRouter(probes, isShuttingDown));
   if (services) {
-    app.use('/api/v1', authenticate(services.auth));
+    app.use('/api/v1', services.csrf.protect);
+    app.use('/api/v1', express.json({ limit: '16kb', strict: true }));
     app.use(
-      '/api/v1',
-      requireJson,
-      express.json({ limit: '16kb', strict: true }),
+      '/api/v1/auth',
+      createAuthRouter(
+        services.auth,
+        services.cookies,
+        services.csrf,
+        services.consume,
+      ),
     );
+    app.use('/api/v1', authenticate(services.auth, services.cookies));
     app.use(
       '/api/v1',
       createIngestionRouter(services.ingestion, config.MAX_FILE_SIZE_BYTES),
@@ -57,7 +82,6 @@ export function createApp(
       createConversationRouter(services.conversations, services.chat, config),
     );
     app.use('/api/v1/citations', createCitationRouter(services.citations));
-    app.use('/api/v1/auth', createAuthRouter());
     app.use('/api/v1/documents', createDocumentRouter(services.documents));
   }
   app.use(notFound);

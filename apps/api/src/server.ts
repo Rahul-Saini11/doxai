@@ -4,8 +4,11 @@ import { createCitationService } from './modules/citations/service.js';
 import { pino } from 'pino';
 import { createDocumentIngestionService } from './modules/documents/ingestion-service.js';
 import { createIngestionQueue } from './queues/ingestion.js';
-import { AppError } from './modules/errors.js';
 import { createDatabase } from './infrastructure/database/index.js';
+import { createRateLimiter } from './infrastructure/rate-limits.js';
+import { createAuthCookies } from './modules/auth/cookies.js';
+import { createCsrf } from './modules/auth/csrf.js';
+import { createIdentityProvider } from './modules/auth/provider.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createVerifier } from './infrastructure/cognito.js';
 import { createPrivateStorage } from './infrastructure/storage.js';
@@ -23,10 +26,16 @@ async function main() {
   const connections = createConnections(config);
   const db = createDatabase(config.DATABASE_URL);
   const verifier = createVerifier(config);
+  const consume = createRateLimiter(db, config.AUTH_CSRF_SECRET);
+  const cookies = createAuthCookies(config);
+  const csrf = createCsrf(config, cookies);
+  const provider = createIdentityProvider(config);
   const auth = createAuthService(
     db,
     (token) => verifier.verify(token),
-    config.COGNITO_DOMAIN,
+    provider,
+    cookies,
+    config,
   );
   const storage = createPrivateStorage(config);
   const queue = createIngestionQueue(config.REDIS_URL, config.MAX_JOB_ATTEMPTS);
@@ -35,79 +44,56 @@ async function main() {
     storage,
     queue,
     config,
-    async (userId) => {
-      try {
-        if (
-          !(await connections.consumeLimit(
-            `upload-actions:${userId}`,
-            config.UPLOAD_LIMIT_PER_MINUTE,
-            60,
-          ))
-        )
-          throw new AppError(429, 'RATE_LIMITED');
-      } catch (error) {
-        throw error instanceof AppError
-          ? error
-          : new AppError(503, 'RATE_LIMIT_UNAVAILABLE');
-      }
-    },
+    (userId) =>
+      consume('upload-actions', userId, config.UPLOAD_LIMIT_PER_MINUTE, 60),
   );
+  const consumeDownloadGrant = (userId: string) =>
+    consume(
+      'download-grants',
+      userId,
+      config.DOWNLOAD_GRANT_LIMIT_PER_MINUTE,
+      60,
+    );
   const documents = createDocumentService(
     db,
     storage,
     config.DOWNLOAD_GRANT_TTL_SECONDS,
-    async (userId) => {
-      try {
-        if (
-          !(await connections.consumeLimit(
-            `download-grants:${userId}`,
-            config.DOWNLOAD_GRANT_LIMIT_PER_MINUTE,
-            60,
-          ))
-        )
-          throw new AppError(429, 'RATE_LIMITED');
-      } catch (error) {
-        throw error instanceof AppError
-          ? error
-          : new AppError(503, 'RATE_LIMIT_UNAVAILABLE');
-      }
-    },
+    consumeDownloadGrant,
   );
   const conversations = createConversationService(db, config);
-  const citations = createCitationService(db);
-  const chat = createChatService(db, config, async (userId) => {
-    try {
-      if (
-        !(await connections.consumeLimit(
-          `chat-actions:${userId}`,
-          config.CHAT_LIMIT_PER_MINUTE,
-          60,
-        ))
-      )
-        throw new AppError(429, 'RATE_LIMITED');
-    } catch (error) {
-      throw error instanceof AppError
-        ? error
-        : new AppError(503, 'RATE_LIMIT_UNAVAILABLE');
-    }
-  });
+  const citations = createCitationService(
+    db,
+    storage,
+    config.DOWNLOAD_GRANT_TTL_SECONDS,
+    consumeDownloadGrant,
+  );
+  const chat = createChatService(db, config, (userId) =>
+    consume('chat-actions', userId, config.CHAT_LIMIT_PER_MINUTE, 60),
+  );
   let shuttingDown = false;
   void connections
     .connect()
     .catch(() =>
-      logger.warn({ code: 'REDIS_UNAVAILABLE' }, 'Dependency unavailable'),
+      logger.warn({ code: 'DATABASE_UNAVAILABLE' }, 'Dependency unavailable'),
     );
   const probes = {
     ...connections.probes,
+    redis: async () => {
+      await queue.probe(config.DEPENDENCY_TIMEOUT_MS);
+    },
     postgres: async () => {
       await connections.probes.postgres();
       await db.$queryRaw`SELECT id FROM "User" LIMIT 1`;
       await db.$queryRaw`SELECT id FROM "DocumentChunk" LIMIT 1`;
       await db.$queryRaw`SELECT id FROM "Conversation" LIMIT 1`;
+      await db.$queryRaw`SELECT id FROM "AuthGrant" LIMIT 1`;
     },
   };
   const app = createApp(config, probes, () => shuttingDown, {
     auth,
+    cookies,
+    csrf,
+    consume,
     documents,
     ingestion,
     conversations,
@@ -134,6 +120,7 @@ async function main() {
         server.close((error) => (error ? reject(error) : resolve())),
       );
       await Promise.all([queue.close(), connections.close(), db.$disconnect()]);
+      provider.close();
       clearTimeout(deadline);
       logger.info('API stopped');
     } catch {

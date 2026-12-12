@@ -1,5 +1,7 @@
 # Technical decisions
 
+Current authentication decision: the Express/Cognito SDK revision at the end of this document supersedes historical Auth.js/BFF/Redis-rate-limit decisions below. Historical validation does not validate the replacement.
+
 ## Phase 1 — Foundation
 
 - Retain the approved Next.js/Express modular monolith, npm workspaces and independently deployable applications. Business features remain in Express; the current web page contains no business logic.
@@ -78,3 +80,35 @@ Keep extraction and CPU-heavy tokenization/chunking in the same killable child w
 - Bound questions, selected documents, history, prompt bytes, output tokens, request/provider time, concurrency and daily token reservations. Byte bounds avoid reintroducing synchronous tokenizer stalls in Express; reservations conservatively include two model calls, embedding and protocol/schema overhead. API and worker receive OpenAI settings only where needed; web receives neither the key nor provider JWTs.
 
 Primary references: [OpenAI structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [chat completion API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [PostgreSQL full-text functions](https://www.postgresql.org/docs/current/functions-textsearch.html).
+
+## Frontend workspace and exact citation file access
+
+Keep the browser workspace in Next.js with shared shadcn/ui theme tokens and typed, runtime-validated JSON responses. Auth.js/Cognito retains registration, verification/recovery and token handling; only an explicit sign-out POST redirects to the fixed configured provider logout URL. All document/chat/conversation mutations use the same coalesced CSRF client. No document content, session credentials or signed grants are persisted in browser storage.
+
+Expose the already implemented upload/replacement/retry and conversation APIs through the dashboard, library and chat screens. Document deletion is intentionally a disabled confirmation until the durable deletion milestone exists; it cannot claim acceptance. Pause background refresh in hidden tabs, poll processing at five seconds and otherwise refresh at thirty seconds. Revalidate session on focus, fence refresh responses to the session snapshot, preserve message pagination cursors, and refresh old history/source panels after document lifecycle changes. A chat recovery request reuses its original request ID and payload.
+
+Add `GET /citations/:id/file` rather than trusting browser version comparisons to authorize a cited PDF. The service locks user, conversation, sorted dependency documents and sorted versions, then rechecks citation availability and all direct/inherited dependencies before recording signature time. S3 signing occurs outside lifecycle locks and shares the existing download-grant limiter. The exact canonical storage version and application version are returned through an allowlisted no-store BFF response.
+
+Use the already pinned PDF.js version in the web workspace as a runtime dependency. Serve its worker/CMap/font/WASM/ICC files from our own generated public assets, not an external CDN; copy them through the web launcher in dev/build/start. The controlled viewer only renders page content to canvas, with accessible extracted text, no XFA/scripts/interactive annotations, bounded canvas/image output, range loading and explicit expiring-grant renewal. S3 responses remain attachment/private no-store, pages use no-referrer, and signed links remain transient. Real hosted acceptance and automated security/accessibility/race coverage remain outstanding; static checks are not evidence of those outcomes.
+
+Implementation references: [PDF.js browser examples](https://mozilla.github.io/pdf.js/examples/) and the installed `pdfjs-dist` TypeScript API, [shadcn/ui](https://ui.shadcn.com/docs/components).
+
+## Custom Express/Cognito cookie authentication
+
+The user approved replacing Auth.js and the Next.js session/BFF with Express-owned Cognito AWS SDK APIs and custom shadcn/ui forms. Keep Vercel plus the existing EC2/Docker Compose services and direct S3 PDF transfers. The browser uses credentialed direct JSON requests; only the public API origin is exposed to Next.js. Cognito client secret/cookie keys stay in the API; no OAuth callback, hosted login domain or provider session redirect remains.
+
+Use separate purpose-bound AES-256-GCM HttpOnly token envelopes, host-only Secure/SameSite=Lax production cookies, a narrowly pathed refresh cookie and an eight-hour absolute login bound. Verify Cognito access JWTs plus token-free per-login PostgreSQL revocation metadata. This explicitly retains a database check and is not a stateless-JWT-only system. Logout fences late refreshes locally even when already-issued JWTs remain cryptographically valid elsewhere; provider/database revocation failures are disclosed separately. Late browser cookie responses can still force re-login and cannot be made atomic across tabs.
+
+Use a stable pool/email hash and AuthIdentityFence generation/pending metadata for password-reset/login races. Unknown recovery outcomes fail closed, with a fresh password proof after the bounded call/recovery grace permitting safe local grant invalidation. No provider tokens/passwords are stored in these tables. Cleanup runs in bounded batches in the existing worker. Hashes remain pseudonymous personal metadata.
+
+Move existing upload/download/chat counters and new authentication abuse counters to atomic PostgreSQL fixed windows. Redis serves BullMQ only. Queue readiness inspects BullMQ's owned connection and enforces a deadline so an unavailable initial connection cannot hang health responses; authentication does not wait for queue connectivity. Default proxy trust is disabled, and explicit deployment CIDRs are required before using forwarded client IPs.
+
+Require exact-Origin signed context-bound CSRF on all mutations, including public auth flows, and credentialed CORS/preflights with no wildcard origins. Same-site custom HTTPS domains retain host-only cookies without relying on third-party-cookie support; validate public/private suffix boundaries with tldts. Unrelated default Vercel/API hosts are rejected instead of silently relaxing SameSite or introducing a proxy. A tiny Next page middleware expires legacy cookie names only and does not decode or forward credentials.
+
+Retain ioredis only as BullMQ’s optional Redis-driver peer; application code no longer creates or uses an independent Redis client. Runtime dependencies: add the pinned Cognito identity-provider SDK and public-suffix parser to apps/api; remove next-auth and its unused dependency tree. AuthGrant/AuthIdentityFence/RateLimitBucket are additive API-owned migrations. Tests and provider acceptance remain explicitly deferred/unverified; no new hosting service, session store or cloud provisioning was introduced.
+
+## Structured answer segments and explicit generation failures
+
+Use provider segments `{ text, sourceIds }` with separate exact quotes instead of asking the model to format inline markers. Express constructs markers sentence by sentence, then runs the existing final citation and lifecycle validation. Restrict provider source IDs to the supplied context in its JSON schema and reject model-injected markers. Retry once with sanitized failure codes and structural paths; do not echo rejected content. Return 502 GENERATION_VALIDATION_FAILED after invalid attempts, while valid abstentions and empty context retain INSUFFICIENT_EVIDENCE. Do not lower semantic thresholds to correct generation formatting.
+
+The user authorized focused regression tests for this correction before deployment. Use Node's built-in runner and existing tsx without new dependencies; broader coverage remains deferred. Quote matching and citation checks establish reference integrity, not semantic truth for every claim.

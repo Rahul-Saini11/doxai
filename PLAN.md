@@ -1,5 +1,7 @@
 # Doxai — Chat With Your Documents
 
+> Authentication revision approved and implemented locally (12 December 2026): Express/Cognito AWS SDK APIs, HttpOnly token cookies and PostgreSQL rate limits replace Auth.js/BFF and Redis application counters. Redis is exclusively BullMQ. The Vercel/single-EC2 services and direct S3 architecture are retained. Live Cognito/provider and production cookie acceptance remain unverified; historical Auth.js records are not current instructions. Phase 6, provisioning, deployment, automated tests, commit and push have not been authorized by this implementation.
+
 ## 1. Project objective
 
 Build a production-minded MVP that allows users to register, upload private PDF documents, and ask questions using Retrieval-Augmented Generation (RAG).
@@ -10,13 +12,13 @@ The application must provide accurate answers with verifiable citations, enforce
 
 - Frontend: Next.js, TypeScript, Tailwind CSS, shadcn/ui.
 - Backend: Express.js, TypeScript.
-- Authentication: AWS Cognito with Auth.js in Next.js; encrypted HttpOnly JWT session cookies and server-side token refresh.
+- Authentication: custom Express APIs using AWS Cognito User Pools and @aws-sdk/client-cognito-identity-provider; separate authenticated-encrypted HttpOnly token cookies and explicit server-side refresh. Auth.js is removed.
 - JWT verification: aws-jwt-verify.
 - Database: PostgreSQL.
 - ORM: Prisma.
 - Vector search: pgvector.
 - Background jobs: BullMQ.
-- Queue infrastructure: Redis.
+- Queue infrastructure: Redis exclusively for BullMQ; no sessions, tokens or application rate-limit counters.
 - File storage: AWS S3.
 - PDF parsing: PDF.js (pdfjs-dist).
 - Embeddings: OpenAI text-embedding-3-small.
@@ -38,15 +40,15 @@ Implement the RAG pipeline from scratch. Do not use LangChain, LlamaIndex or rea
 
 Use a modular monolith with a separate background worker.
 
-- Browser control requests go to same-origin Next.js route handlers acting as a backend for frontend (BFF).
-- Next.js uses Auth.js to manage Cognito authentication, decrypt the session cookie server-side, refresh tokens and forward Cognito access tokens to Express over HTTPS REST APIs.
-- Express owns authorization, document lifecycle, presigning, retrieval and all core business logic. Next.js only handles sessions, CSRF checks and bounded request/response forwarding.
+- Browser JSON requests call Express HTTPS APIs directly with `credentials: 'include'`; Next.js renders the UI without handling provider tokens, OAuth callbacks or authentication sessions.
+- Express owns authentication, cookie issuance, refresh/logout, CSRF, authorization, document lifecycle, presigning, retrieval and all core business logic. Authentication routes use the Cognito AWS SDK; protected resource routes verify access JWTs and login revocation metadata.
+- Production frontend/API hosts use same-site HTTPS sibling domains (for example app.example.com on Vercel and api.example.com on EC2/Nginx). This retains independent deployment while avoiding reliance on third-party cookies. See section 6 for cross-origin restrictions.
 - Browsers upload and download PDF bytes directly to/from private S3 using short-lived grants authorized and signed by Express; PDF bytes never pass through Next.js or Vercel Functions.
 - AWS Cognito manages user authentication.
 - Express verifies Cognito access tokens and enforces authorization.
 - PostgreSQL stores application data, extracted text and embeddings.
 - S3 stores original PDF files in a private bucket.
-- Redis and BullMQ manage asynchronous document processing.
+- Redis serves BullMQ background queues only. PostgreSQL stores atomic rate-limit counters and minimal revocation metadata, never passwords/provider tokens; there is no Redis authentication session.
 - Background workers handle PDF parsing, chunking, embeddings and deletion.
 - Express handles question answering synchronously.
 
@@ -231,6 +233,12 @@ Persist the intent before issuing an upload grant. Include outstanding new-docum
 
 Keep a minimal, access-restricted deletion journal outside the application backup restore timeline. Export tombstones to private S3 before acknowledging deletion acceptance or declaring physical cleanup complete, retry failed exports durably, and retain the journal beyond the oldest restorable application backup. If export fails after database revocation, keep the document revoked, return a controlled retryable failure and let idempotent DELETE retries finish the export; never acknowledge durable deletion while the journal exists only on EC2. Do not store document text, names, prompts or tokens in this journal. Keep restored applications offline until the journal and incomplete cleanup tasks have been reconciled.
 
+### Authentication metadata
+
+- AuthGrant: random login ID, userId, createdAt, expiresAt and revokedAt; index owner/expiry and bound active logins per user. No provider tokens/passwords are stored. It provides per-login revocation and refresh/logout fencing; it is explicitly additional PostgreSQL login metadata, not a stateless-JWT-only design.
+- RateLimitBucket: bounded hashed key, purpose, window start/end and count, with a unique key/window and expiry index. Use atomic conditional increments/upserts and bounded cleanup for shared auth/upload/download/chat limits. No Redis application counters and no raw passwords/codes in keys. Final numeric abuse limits must be documented once in the implementation configuration before approval of runtime readiness.
+- These models are implemented by the additive cookie-authentication migration; prior migration SQL and existing data are preserved. AuthIdentityFence additionally holds a stable pool/email hash, generation, resetPending and updatedAt to fence uncertain password resets and in-flight logins. It stores no provider tokens or passwords.
+
 ### Database requirements
 
 - Enable pgvector through a SQL migration.
@@ -240,26 +248,48 @@ Keep a minimal, access-restricted deletion journal outside the application backu
 - Start with exact vector similarity search.
 - Never concatenate user input into SQL.
 
-## 6. Authentication
+## 6. Authentication — Express/Cognito
 
-Use AWS Cognito User Pools with email-based registration and the Auth.js Cognito provider in Next.js. This supersedes the earlier browser-readable bearer-token proposal.
+Status: approved and implemented with local validation; live Cognito/browser acceptance remains unverified. Auth.js and its Next.js authentication/BFF layer are replaced by custom Express APIs using AWS SDK v3 `@aws-sdk/client-cognito-identity-provider`. Cognito remains the password/identity provider. Do not write a local password database or implement cryptographic password verification ourselves. Login credentials now transit Express over HTTPS to Cognito, so request/body/error logging must exclude passwords, verification codes, cookies and SDK responses.
 
-- Enable self-registration, email verification, login, logout and password recovery through Cognito-managed authentication.
-- Use Authorization Code flow with PKCE, state and OIDC nonce validation.
-- Use Auth.js JWT session strategy: provider tokens reside only in encrypted, HttpOnly session cookies. Set Secure in production, SameSite=Lax, host-only scope and bounded session lifetime; permit non-Secure cookies only for localhost HTTP development.
-- Never expose access, ID or refresh tokens through the session callback, client session endpoint, localStorage, sessionStorage, URLs or logs. Browser JavaScript receives only safe profile fields, session expiry and a non-sensitive authentication error code.
-- Next.js server route handlers obtain a valid Cognito access token and forward it to Express as Authorization: Bearer. Express verifies Cognito tokens, never the Auth.js session JWE or browser-supplied identity headers.
-- Implement server-side refresh explicitly; Auth.js does not supply automatic provider refresh. Refresh before access-token expiry with a bounded clock-skew margin, persist updated encrypted cookies from a response that can set cookies, and preserve the existing refresh token if Cognito omits a replacement.
-- For the initial MVP, use Cognito refresh tokens without rotation and a bounded lifetime. Concurrent refreshes must not erase the usable refresh token. Before enabling rotation, implement and test coordination shared across Vercel instances; an in-process lock is insufficient. Document this security trade-off in docs/DECISIONS.md.
-- Bound refresh calls with timeouts. Invalid/expired refresh credentials clear the session and require sign-in. Transient provider failures return a controlled retryable error without forwarding an expired token or unnecessarily destroying the session.
-- Logout clears all Auth.js cookie chunks, attempts Cognito refresh-token revocation, and uses the configured Cognito managed logout flow. Handle provider failure explicitly. Offline JWT verification does not provide immediate revocation of already issued access tokens; their configured lifetime bounds this exposure.
-- Validate session cookie chunking and total request-header size through Vercel and Nginx; avoid storing redundant ID-token/profile payloads in the session.
-- Verify issuer, signature, expiration, client ID and token use in Express with aws-jwt-verify. Resolve users through the verified Cognito sub; provision local users idempotently with a unique cognitoSub.
-- Obtain email from a verified identity source with matching sub and email_verified; never treat an unverified browser profile as identity proof. Never store passwords locally.
-- Protect all cookie-authenticated BFF mutations with origin and CSRF validation, including custom document/chat routes. Auth.js auth-route protections do not automatically protect custom routes.
-- Keep the BFF an allowlisted proxy with fixed upstream paths, body limits and timeouts, not an arbitrary URL forwarder. Strip incoming identity/Authorization headers before adding the server-resolved token. Mark authenticated responses and presigned-grant responses Cache-Control: private, no-store.
+### API behavior and provider integration
 
-Every protected Express API enforces resource ownership, even for requests forwarded by Next.js. Neither a valid session nor CORS replaces authorization.
+- Registration uses `SignUpCommand` with validated email/name/password and a confidential app client's server-computed `SecretHash`. Match Cognito password rules; do not trim or silently transform passwords. Return safe next-step information, never tokens or passwords.
+- Email verification uses `ConfirmSignUpCommand`; support `ResendConfirmationCodeCommand` with bounded resend limits. Expired/incorrect codes and unverified accounts receive controlled states. Use generic registration/resend/recovery responses and enable Cognito user-existence protection; document residual enumeration through verification states rather than claim complete prevention.
+- Login uses `InitiateAuthCommand` with `USER_PASSWORD_AUTH` and server-side `SECRET_HASH`. Enable only the required app-client flows. Verify issued access JWTs, obtain verified attributes using `GetUserCommand` (including its required access-token scope), match the returned sub, and idempotently provision the local user by unique Cognito sub. Never trust client IDs/profile fields as identity proof. Do not issue application cookies for unconfirmed email, failed authentication or an unhandled Cognito challenge. Explicitly reject unsupported MFA/new-password challenges without leaking provider session data; a later challenge flow requires approval.
+- Refresh uses `GetTokensFromRefreshTokenCommand` with the server-only client secret, no token returned in JSON. Initial refresh-token rotation and remembered-device authentication remain disabled. Preserve the existing refresh token when Cognito returns none; verify new access tokens/sub and keep the original absolute deadline. Do not silently enable rotation.
+- `GET /auth/me` returns safe local profile fields and access/login expiry only. A missing/expired access credential returns a specific 401 code so the client can explicitly refresh; verification/provider outages return controlled 503 responses. No hidden refresh in protected GET middleware.
+- Logout is POST-only and current-browser-login scoped. Revoke the login metadata first, attempt `RevokeTokenCommand` with a bounded timeout, and clear all token/context/CSRF cookies with their exact names, paths and attributes even when provider revocation fails. Return an explicit local-signout/provider-revocation status. If database revocation cannot be durably recorded, clear browser cookies but report a retryable partial failure rather than promise complete server revocation. No managed-login/logout redirect is needed because this flow creates no hosted-UI session.
+- Preserve password recovery with `ForgotPasswordCommand` and `ConfirmForgotPasswordCommand`; do not remove previously planned recovery functionality when replacing the hosted UI. Invalidate affected local login metadata on successful password reset; document Cognito/external access-token lifetime limits.
+- Keep routes/handlers/services in `apps/api/src/modules/auth`, validation in separate files, cookie/CSRF/SDK integrations separate, handlers thin and all failures sanitized. Provider calls have bounded timeouts/retries and never run under database lifecycle locks.
+
+### Token cookies, expiry and logout fencing
+
+- Store access and refresh tokens only in separate authenticated-encrypted HttpOnly cookies using Node crypto and an API-only key. Bind envelopes to cookie purpose, Cognito sub, login ID and original absolute expiry; retain no redundant ID token. The access envelope contains the Cognito access JWT, which must still pass aws-jwt-verify issuer/signature/expiration/client-ID/token-use validation. Authenticated encryption does not replace JWT verification.
+- Production access cookie: `__Host-doxai_access`, Secure, HttpOnly, SameSite=Lax, Path=/, no Domain. Refresh cookie: `__Secure-doxai_refresh`, Secure, HttpOnly, SameSite=Lax, Path=/api/v1/auth, no Domain. Use distinct unprefixed development names only for explicit localhost HTTP; reject duplicate/ambiguous cookies and enforce per-cookie/total-header byte bounds before issuing them. Do not split or silently truncate oversized tokens.
+- Access-cookie expiry never exceeds the verified JWT expiry. The initial application login has an absolute eight-hour maximum, additionally capped by configured Cognito refresh lifetime (initial provider target: one day, access lifetime at most one hour). Refresh never extends the initial application deadline. Store signed/encrypted original expiry because refresh tokens are opaque; browser Max-Age is not authoritative. Keep modest configurable clock-skew handling.
+- PostgreSQL `AuthGrant` metadata: random login ID, userId, createdAt, absolute expiresAt and revokedAt; no access/refresh tokens, passwords or provider session payloads. This is revocation/fencing metadata rather than a token store. Check it on every protected request; database failure fails closed. Bound active records per user and clean expired/revoked records with bounded retention. Default logout revokes this login only, not every device.
+- Refresh reads the login fence, calls Cognito outside locks, then rechecks the same unexpired/unrevoked record and subject before authorizing cookies. Logout revokes that record transactionally. A late refresh response can still arrive/set cookies after logout, but those cookies cannot restore authorized access because their login ID is revoked. Browser refresh coalescing/operation generations and token-free cross-tab signout notifications improve UX; process-local locks are not security coordination. Late cookie responses can still require sign-in again; do not claim atomic browser cookie delivery.
+- Invalid/expired refresh credentials revoke the relevant login and clear its cookies; transient provider failures preserve otherwise usable refresh credentials and return retryable 503. Never forward expired access tokens. Clear old Auth.js cookie names/chunks during cutover and require re-login rather than translate old sessions.
+- Offline JWT verification alone cannot instantly detect Cognito revocation. The local login fence rejects a logged-out login in DoxAI, but a stolen raw Cognito JWT used elsewhere follows that verifier's expiry/revocation policy. Previously issued S3 grants/active transfers/downloaded bytes remain subject to their existing bounded-capability limits.
+
+### CSRF and cross-origin cookies
+
+- Express owns CSRF protection for **every** cookie-authenticated mutation, including register/verify/resend/login/refresh/logout/password recovery and document/chat/conversation operations. Require exact allowlisted Origin, bounded JSON content type/body and a custom CSRF header. Reject missing/null/untrusted mutation origins and simple form/text requests; handle OPTIONS before authentication without performing business actions. CORS is not CSRF protection.
+- `GET /auth/csrf` bootstraps a signed double-submit token using an API-host cookie and server key. Bind it to the pre-login browser nonce, then to the authenticated login ID; use constant-time verification and rotate binding on login/logout. The endpoint returns the CSRF value in no-store JSON for the allowed frontend, since app.example.com JavaScript cannot read an api.example.com cookie. Keep the CSRF value only in client memory; it is not a provider token. A pre-login token cannot authorize mutations on an authenticated login. Do not log either value.
+- Every frontend API call uses `credentials: 'include'`. Express sends Access-Control-Allow-Credentials:true, one exact allowed origin, Vary: Origin, explicit methods/headers including the CSRF header, and bounded preflight caching. Never use wildcard origins/credential forwarding. Keep S3 CORS independently restricted; S3 transfers omit application cookies.
+- Cross-origin is not necessarily cross-site: https://app.example.com and https://api.example.com are cross-origin but same-site, so credentialed CORS with host-only SameSite=Lax API cookies is the production target. Keep both schemes HTTPS. Do not set Domain=.example.com or expose token cookies to the frontend domain.
+- A default *.vercel.app frontend paired with an unrelated API domain is cross-site. SameSite=Lax cookies are not sent on those fetches; SameSite=None;Secure does not override browser third-party-cookie blocking. Treat this topology as unsupported for production login. Require same-site custom domains before deployment approval, or separately review a same-origin reverse proxy if those domains are unavailable. Do not silently introduce a proxy or relax cookies. Custom-domain/DNS/certificate provisioning still needs approval.
+- Local development uses http://localhost:3000 and http://localhost:4000 consistently, never mixed localhost/127.0.0.1. Cookies ignore ports, so document that local cookies can also reach the frontend server for matching paths even though JavaScript cannot read HttpOnly cookies. Production host separation avoids that scope overlap.
+- Authenticated/profile/grant responses use Cache-Control: private,no-store and no-referrer; no credentials in response bodies, browser persistence, URLs, analytics or logs. Apply security headers, trusted-proxy rules and bounded request/cookie/header sizes in Express/Nginx.
+
+### Queue-only Redis and abuse controls
+
+- Redis remains exclusively BullMQ job infrastructure. Existing Redis upload/download/chat rate-limit counters must migrate to PostgreSQL atomic time buckets; do not remove rate limits when removing Redis use. Existing PostgreSQL quota/backlog/day-budget guards remain authoritative.
+- Add PostgreSQL auth abuse limits for registration, login, verification/resend, recovery and refresh using bounded IP and normalized-identifier hash keys. Keep identifiers/passwords/codes out of logs, cap rows/key lengths, prune expired buckets and fail closed on database errors. Nginx may add coarse trusted-client-IP limits; it does not replace per-user/auth identity controls. Do not trust arbitrary X-Forwarded-For headers.
+- Auth/profile/CSRF/refresh/logout must not depend on Redis availability. Queue submission/reconciliation may still need Redis and application readiness can report its queue dependency separately. No session, CSRF store, token blacklist/cache or application limiter may be placed in Redis.
+
+Every protected Express resource still enforces user ownership and document lifecycle. Preserve the Vercel/EC2 deployment topology, direct S3 transfers and existing RAG/job invariants.
 
 ## 7. API design
 
@@ -267,9 +297,20 @@ Base path: /api/v1
 
 ### Authentication
 
-- GET /auth/me
+| Method | Path                      | Purpose                                                            |
+| ------ | ------------------------- | ------------------------------------------------------------------ |
+| GET    | /auth/csrf                | Pre-login/authenticated CSRF bootstrap; never a provider token     |
+| POST   | /auth/register            | Register with email/password/name through Cognito                  |
+| POST   | /auth/verify-email        | Confirm registration using the emailed code                        |
+| POST   | /auth/resend-verification | Resend a bounded verification code                                 |
+| POST   | /auth/login               | Authenticate; set HttpOnly token cookies; safe profile/expiry JSON |
+| POST   | /auth/refresh             | Refresh using the HttpOnly refresh cookie; no token JSON           |
+| POST   | /auth/logout              | Revoke this login, attempt provider revocation and clear cookies   |
+| GET    | /auth/me                  | Return the verified user's safe profile/expiry                     |
+| POST   | /auth/forgot-password     | Request password recovery without enumeration                      |
+| POST   | /auth/reset-password      | Confirm recovery and invalidate affected local logins              |
 
-Cognito handles registration, login and password recovery through Auth.js routes in Next.js; these routes are separate from the Express /api/v1 namespace.
+All paths are under /api/v1. Public auth endpoints are exempt from access-token authentication only, not from Origin/CSRF/abuse/body validation. Never allow a refresh cookie to authorize document/chat requests. Preserve controlled 401/403/409/429/503 codes and document client retry rules.
 
 ### Documents
 
@@ -296,6 +337,7 @@ Cognito handles registration, login and password recovery through Auth.js routes
 ### Citations
 
 - GET /citations/:id
+- GET /citations/:id/file — Authorize the exact cited active version and all inherited source dependencies, then return a short-lived direct S3 grant.
 
 ### Infrastructure
 
@@ -321,9 +363,9 @@ Implement one BullMQ job per document version.
 
 ### Upload flow
 
-1. Authenticate through the BFF; Express resolves ownership, checks quotas and persists an UploadIntent before issuing any grant. New uploads reserve a document slot; replacement intents do not revoke the current version yet.
+1. Authenticate through Express cookie/CSRF middleware; Express resolves ownership, checks quotas and persists an UploadIntent before issuing any grant. New uploads reserve a document slot; replacement intents do not revoke the current version yet.
 2. Return a SigV4 presigned POST grant scoped to one random staging key, exact Content-Type and a content-length-range of 1 byte to MAX_FILE_SIZE_BYTES. Expire upload grants after 5 minutes. Clients compute SHA-256 and submit expected metadata; client metadata is a constraint, never proof of PDF validity.
-3. The browser sends PDF bytes directly to S3 using the URL and signed fields, then calls the completion endpoint through the BFF with the intent ID only. Never accept arbitrary bucket names, object keys or ownership fields on completion.
+3. The browser sends PDF bytes directly to S3 using the URL and signed fields, then calls the completion endpoint directly on Express with credentials/CSRF and the intent ID only. Never accept arbitrary bucket names, object keys or ownership fields on completion.
 4. Claim finalization with a durable attempt token and expiring lease. Verify intent ownership/expiry and document lifecycle. HEAD the staging object, enforce expected size/type, and durably freeze its ETag and storage version ID when available before any canonical copy. Recovered attempts must use that same frozen source descriptor; they cannot select different staging bytes for the same canonical key.
 5. Copy the object server-side inside S3 to the intent's canonical key using the recorded source version ID or CopySourceIfMatch ETag condition. Browser grants never target canonical keys. A changed source fails finalization and requires a fresh intent; no PDF bytes cross Vercel. Finalizers use conditional database writes and bounded leases; never overwrite a finalized canonical object with different bytes.
 6. Within a short transaction, recheck ownership, document deletion and finalizer fencing token; create the document/version in PENDING and mark the intent COMPLETED. For replacements, allocate versionNumber and clear activeVersionId under the document lock in this same transaction. Repeated completion returns the same version. A copy that succeeds before a crash remains accounted for by the durable intent and is either recovered or cleaned up.
@@ -431,7 +473,7 @@ Do not treat previous assistant messages as authoritative evidence. Exclude mess
 
 ## 10. Answer generation and citations
 
-Use structured LLM output validated through Zod.
+Use structured LLM output validated through Zod. The provider returns `status`, `segments: [{ text, sourceIds }]` and `citations`; Express renders inline markers on each sentence and revalidates the final answer before publication. The public response remains the format below.
 
 Response format:
 
@@ -470,7 +512,7 @@ Supported statuses:
 - Citations must reference owned, active document versions.
 - Page numbers and document names must come from database metadata.
 - Reject malformed or fabricated citations, unknown inline source markers and citation-array/inline-marker mismatches. An ANSWERED result requires supporting citations; a valid quote alone does not establish support for every factual claim.
-- Retry invalid output once, then return a safe abstention.
+- Retry invalid output once with specific sanitized validation feedback. After two invalid generations return `GENERATION_VALIDATION_FAILED` (502), persisted as a failed turn. Reserve `INSUFFICIENT_EVIDENCE` for empty context or a valid provider abstention with empty segments/citations.
 
 Citation validation prevents fabricated references but does not guarantee semantic correctness. Retain answer correctness tests in the Phase 8 backlog.
 
@@ -576,7 +618,7 @@ Document backup and external AI-provider retention limitations. Physical cleanup
 - Secure HttpOnly cookies.
 - Parameterized database queries.
 - Sanitized Markdown rendering.
-- Per-user upload, download-grant and chat rate limits enforced in Express using Redis, plus atomic document/upload-intent quotas, bounded queue backlog and configurable AI token/spend budgets. BFF limits protect session endpoints; Express remains authoritative.
+- Per-user upload/download/chat and authentication abuse limits enforced atomically in PostgreSQL by Express, plus existing document/upload-intent quotas, bounded queue backlog and AI token/spend budgets. Redis is exclusively BullMQ. Preserve all limits during the authentication migration.
 - Environment-based secrets.
 - HTTPS in production.
 - No document content, tokens or prompts in logs.
@@ -595,7 +637,7 @@ Build a clean, responsive SaaS-style interface.
 - Sign up.
 - Email verification.
 
-Use Auth.js with Cognito-managed authentication, encrypted HttpOnly cookies and server-side refresh. Browser JavaScript never handles Cognito provider tokens.
+Use custom shadcn/ui registration, email verification/resend, login and password recovery forms backed by Express/Cognito AWS SDK APIs. Express owns HttpOnly token cookies and refresh; browser JavaScript never handles Cognito tokens. The client reads safe /auth/me profile/expiry fields, coalesces explicit refresh on access-expiry 401, retries the original request at most once with the same idempotency key, and never retries invalid credentials, authorization/CSRF failures or expired refresh in a loop. Fence late requests on logout/account changes; show verification, expiry, rate-limit and provider-outage states.
 
 ### Dashboard
 
@@ -632,13 +674,15 @@ Show loading states, insufficient-evidence responses and errors.
 
 - Display document name and version.
 - Display page number and supporting excerpt.
-- Request a fresh authorized presigned GET grant and open the canonical PDF at the cited page directly from S3. Renew expired grants through the BFF, support range requests, and show unavailable-source notices for outdated citations without issuing grants.
+- Request a fresh authorized presigned GET grant and open the canonical PDF at the cited page directly from S3. Renew expired grants through the authenticated Express API, support range requests, and show unavailable-source notices for outdated citations without issuing grants.
 
 Include empty states, responsive layouts and accessible controls.
 
 ## 15. Implementation milestones
 
-Progress: Phases 1 and 2 completed and locally validated on 11 December 2026. Phase 3 implementation is complete with local validation; real-provider acceptance remains pending configuration. Phase 4 implementation is complete with local validation; real-provider answer acceptance remains unverified. Phase 5 has not started. No cloud resources have been provisioned. The requirements below incorporate the approved design review and Auth.js/S3 transfer decisions. Proceed milestone by milestone with explicit approval before the next phase.
+Progress: Phases 1 and 2 completed and locally validated on 11 December 2026. Phase 3 implementation is complete with local validation; real-provider acceptance remains pending configuration. Phase 4 implementation is complete with local validation; real-provider answer acceptance remains unverified. Phase 5 frontend implementation is present; authenticated browser/provider acceptance remains unverified. Phase 6 has not started. No cloud resources have been provisioned. The requirements below retain the approved S3 transfer decisions and record the implemented custom-authentication revision. Earlier Auth.js milestones are historical and have been superseded by the custom authentication revision. Proceed milestone by milestone with explicit approval before the next phase.
+
+Scoped exception (12 December 2026): the user authorized focused structured-generation/citation regression tests before deployment. Use `npm run test:rag -w @doxai/api` with Node’s built-in runner and existing tsx; broader testing remains deferred.
 
 Current user-directed workflow: implement runtime security/lifecycle guards during their owning milestones, but defer all automated test authoring and execution until after MVP deployment. Test files, configs, scripts and test-only dependencies were removed. Linting, strict types, formatting, builds, runtime health checks and manual review remain required. Phase 7 deploys the MVP after explicit approval; Phase 8 adds automated coverage afterward. No deployment or provisioning is authorized by this schedule change.
 
@@ -662,6 +706,8 @@ Historical validation (before automated tests were removed): lint, strict TypeSc
 Scope/limitations: no authentication, application Prisma models, S3, queues, ingestion, RAG, production Compose or cloud deployment was implemented. Phase 1 uses an idempotent SQL extension bootstrap; Phase 2 must adopt it in Prisma migration history. Node 22.22+ is required; this machine's system Node 22.11 was left unchanged and checks used an isolated 22.22.0 runtime. Next.js React lint plugins currently require ESLint 9; its npm deprecation warning is documented for upgrade tracking. Local Docker validation used an isolated client configuration to bypass a stalled credential helper without changing user settings. The CI definition was checked locally through its commands, not executed on GitHub.
 
 ### Phase 2 — Authentication and storage
+
+Historical implementation record: Auth.js details below remain true of current runtime code; the proposed replacement is the separate approval-gated authentication revision.
 
 Status: complete (11 December 2026), validated locally with mocked cloud endpoints and real PostgreSQL/Redis.
 
@@ -707,7 +753,7 @@ Boundaries: no Phase 4 retrieval/generation/chat, full document deletion/convers
 
 ### Phase 4 — RAG and citations
 
-Status: implementation complete with local validation; real-provider grounded-answer acceptance remains unverified. Phase 5 is not started.
+Status: implementation complete with local validation. On 12 December 2026, both original uploaded-handbook questions passed real-provider embedding/retrieval/generation and final citation validation after the structured-generation correction. The 24 focused regression tests and lint/type/format/build checks passed. Broader semantic/security evaluation and authenticated browser acceptance remain unverified. See section 24; the frontend follow-up is recorded in Phase 5.
 
 - [x] Implement parameterized semantic retrieval scoped to owned, non-deleted, active READY versions and the selected snapshot before limiting.
 - [x] Implement PostgreSQL keyword retrieval, Reciprocal Rank Fusion, deduplication and bounded source selection.
@@ -726,17 +772,44 @@ Boundaries: the full document/chat/source-viewer UI is Phase 5. Full physical de
 
 ### Phase 5 — Frontend
 
-Status: not started; requires explicit approval.
+Existing frontend record: its Auth.js/BFF integration remains in code until the separate authentication revision is approved and implemented.
 
-- Build authentication integration using shadcn/ui components.
-- Build document management interface.
-- Build chat interface.
-- Implement citation and PDF source viewer using expiring direct S3 grants.
-- Review no-store behavior, expired grants, source-unavailable states and CSRF-protected controls manually; automate coverage in Phase 8.
+Status: implementation complete; local static/build and signed-out browser validation recorded below. Full authenticated/provider acceptance remains unverified. Phase 6 has not started.
 
-Acceptance: complete upload-to-answer workflow works through the browser.
+- [x] Build the responsive authentication entry and workspace shell with shadcn/ui, shared theme tokens, safe Auth.js session checks and fixed Cognito-managed sign-out.
+- [x] Build dashboard counts/recent conversations and document management: search/filter, direct uploads/replacements, version history, processing polling, failed-ingestion retry and file viewing. Document deletion confirmation is visibly unavailable until Phase 6; it makes no deletion request or success claim.
+- [x] Build conversation navigation, paginated chat, single/multi/all-ready document context, request-ID recovery, pending/error/abstention/outdated states and citation inspection. Render untrusted answer/source content as escaped text.
+- [x] Add citation-specific file authorization in Express using the shared lifecycle lock order and inherited source checks; retain the active-version document grant and shared grant limits. The BFF only adds this fixed allowlisted JSON path.
+- [x] Implement the controlled PDF.js canvas viewer, cited-page navigation, downloads, expiry notices and explicit access renewal with expiring direct S3 grants. Serve pinned PDF.js assets locally; never proxy PDF bytes or persist signed URLs.
+- [x] Review no-store/CSRF/token boundaries, source-unavailable and expiry states in code; manually inspect signed-out desktop/mobile layouts and keyboard navigation. Authenticated grant/range/renewal behavior still needs configured providers; automated coverage remains Phase 8.
+
+Acceptance: complete upload-to-answer workflow works through the browser. Implementation is present, but this acceptance has **not** been demonstrated with the placeholder local Cognito/S3/OpenAI configuration. No authentication bypass, test suite or mock provider was introduced to claim success.
+
+Executed local validation: lint, strict TypeScript, formatting and API/web production builds; dependency audit reported zero vulnerabilities; API readiness returned 200 and its unauthenticated citation-file route returned 401; HTTP 200 for home/dashboard/documents/chat shells, session/health and the pinned PDF worker asset; no-referrer metadata on pages; private no-store 401 responses for unauthenticated conversation/citation-file BFF reads and 403 for a missing-CSRF mutation. Browser review inspected the landing page and signed-out workspace at desktop and 390px mobile widths, including drawer open/Escape close/focus restoration. Real hosted login/registration/verification, authenticated document/chat/error flows and direct S3 PDF range/expiry/renewal remain unverified. The temporary second dev server was rejected by Next.js's existing-directory lock; verification used the already-running port 3000 server.
+
+Boundaries: no Phase 6 deletion/journal/cleanup implementation, provisioning, deployment, automated tests, commit or push. The pre-existing replacement/retry APIs are exposed by the UI without expanding their lifecycle implementation.
+
+### Authentication revision — implemented
+
+Status: approved by the user and implemented locally. Phase 6 remains unstarted; live-provider acceptance and post-deployment automated coverage remain unverified.
+
+- [x] Replace Auth.js/Next auth routes, provider-session callbacks, token forwarding/BFF and client auth imports; remove next-auth and auth-only packages/configuration only after inspecting shared uses. Re-login is required at cutover.
+- [x] Add the Cognito identity-provider AWS SDK in apps/api, API-only configuration, separate auth schemas/handlers/services/SDK/cookie/CSRF helpers and the endpoints in section 7. Retain profile provisioning by verified sub/email.
+- [x] Add additive API-owned Prisma migrations for token-free AuthGrant/AuthIdentityFence revocation/reset metadata and atomic expiring rate-limit buckets. Do not store tokens/passwords in PostgreSQL or Redis. Preserve existing quotas, budgets and migrations/data.
+- [x] Implement encrypted HttpOnly access/refresh cookies, exact expiry/clear attributes, non-rotating bounded refresh, challenge/error handling, per-login logout fencing and provider revocation without locks across network calls.
+- [x] Move upload/download/chat limiters off Redis and add auth abuse limits using PostgreSQL. Remove unrelated Redis use from API connections without breaking its BullMQ connection/queue health/reconciliation.
+- [x] Integrate custom UI forms and credentialed direct Express fetches throughout documents/chat/citations/uploads, safe profile refresh and idempotent one-time retries. Keep provider credentials out of Next.js; no PDF bytes through Vercel.
+- [x] Enforce Express-wide Origin/CSRF, credentialed CORS/preflights, no-store/no-referrer, cookie/header limits and localhost/same-site production validation. Document the custom-domain requirement; do not provision it.
+- [x] Update .env.example, process allowlists, Compose configuration, README and docs/DECISIONS.md at implementation time. Keep only required runtime dependencies; automated tests/packages remain deferred.
+- [x] Run lint, strict types, formatting, relevant builds/schema/migration checks and manual auth/security review. Record real-provider/cross-origin acceptance that cannot run; do not claim it passed. No test suites, deployment, provisioning, commit or push without separate authorization.
+
+Acceptance target (live provider flow still unverified): registration → verification → login → safe profile → access expiry/refresh → logout works through custom UI with cookie-only tokens; no stale refresh can restore a revoked login; all mutation CSRF/credentialed CORS boundaries hold; queue-independent auth and preserved PostgreSQL rate limits are manually reviewed. Real provider/browser checks remain pending until configured, and automated race/security acceptance remains Phase 8.
+
+Executed local validation: lint/strict types/formatting, Prisma generation/schema validation, additive migration on existing local data, API/web production builds, Compose configuration/image builds, audit with zero vulnerabilities and Auth.js absent from npm dependencies. Manual HTTP checks observed credentialed CORS/preflight, missing-CSRF/untrusted-Origin rejection, duplicate/tampered-cookie handling, safe placeholder-provider 503, refresh-expiry and anonymous-logout cookie clearing. A separate compiled API with Redis pointed to an unavailable port still served auth CSRF/profile responses; its corrected bounded readiness returned 503 with PostgreSQL up/Redis down, while the normal API returned readiness 200. Browser review inspected custom sign-in/register/recovery forms; live email codes and successful Cognito login/refresh/revocation were not exercised. Final image/worker checks are recorded in the follow-up below. No automated test suite/mocks/fixtures or cloud changes were added.
 
 ### Phase 6 — Versioning and deletion
+
+Status: next incomplete milestone; not started and requires separate implementation approval. Existing replacement primitives do not complete deletion, journal export, durable cleanup or lifecycle acceptance.
 
 - Implement replacement workflow.
 - Prevent stale version activation.
@@ -750,7 +823,7 @@ Acceptance: replacement and deletion commit ordering prevents stale answer persi
 - Complete local Docker Compose setup and production API/worker Dockerfiles.
 - Configure production Docker Compose, successful migration gates and dependency readiness.
 - Deploy Next.js to Vercel and backend services to AWS EC2 only after explicit deployment/provisioning approval.
-- Configure Nginx, HTTPS/certificate renewal, Cognito callback/logout URLs, environment secrets and restricted CORS.
+- Configure Nginx, HTTPS/certificate renewal, same-site frontend/API domains, Cognito SDK app-client flows, API-only secrets and credentialed restricted CORS.
 - Configure resource limits, encrypted off-instance backups, deletion-journal retention and recovery/rollback procedures.
 - Run lint/type/format/build/audit checks and manually review the deployed upload-to-answer workflow.
 - Write setup/architecture documentation, record genuine AI mistakes and prepare the demo walkthrough.
@@ -765,7 +838,7 @@ Status: deferred until after MVP deployment and explicit approval. Do not implem
 - Reintroduce appropriate test tools/packages and automated CI commands.
 - Add unit tests for configuration, chunking, ranking, citation validation and storage/session boundaries.
 - Add integration/negative authorization tests for tenant isolation, retrieval, document replacement/deletion and concurrent finalization.
-- Cover Auth.js refresh/logout/cookie/CSRF behavior and Cognito/S3/OpenAI failures with mocked external services.
+- Cover custom Cognito API flows, access/refresh cookies, expiry, CSRF, credentialed CORS, login/logout/refresh fences and Cognito/S3/OpenAI failures with mocked external services; verify Redis is exclusively BullMQ.
 - Cover BullMQ retries, duplicate jobs, stale workers, Redis loss and cleanup/reconciliation races.
 - Evaluate supported tables, long documents, adversarial PDFs, prompt injection and insufficient evidence.
 - Execute capacity/load measurements, migration-failure recovery, certificate renewal and timed deletion-safe backup/restore drills.
@@ -808,8 +881,8 @@ Test scenarios:
 - Global backlog admission races, per-user UTC-day embedding budget reservations and Unicode-safe chunk boundaries.
 - Conversation idempotency/conflicting payloads, expired turn/capacity leases, deletion during generation, transitive history invalidation and exact citation marker/quote coverage.
 - Compiled Prisma/PDF worker startup on Linux, parser memory/output/deadline limits and supported/unsupported table layouts.
-- Auth.js refresh success, expiry, transient failure, concurrent refresh, logout and absence of provider tokens from browser-readable sessions.
-- Cross-site mutation rejection and strict BFF forwarding.
+- Custom registration/verification/resend/recovery/login/profile, refresh success/absolute expiry/transient failure, concurrent refresh/logout, cookie clearing, token non-disclosure and login-revocation metadata; queue-only Redis and preserved PostgreSQL abuse/rate limits.
+- Pre-login and authenticated mutation CSRF rejection, exact credentialed CORS/preflight behavior, localhost cookie scope, sibling same-site hosts, blocked third-party cookies, duplicate/oversized cookies and late responses across tabs. No Auth.js/BFF may remain after cutover.
 - Oversized/forged uploads, quota races, foreign/expired intent completion and concurrent/repeated finalization.
 - Upload-grant replay before/after completion or deletion, changed staging objects, interrupted copies and late canonical writes.
 - Presigned GET authorization, expiry, range requests, no-store headers and documented revocation limits.
@@ -832,19 +905,24 @@ Maintain a single .env.example containing local defaults and placeholders, with 
 NODE_ENV=development
 PORT=4000
 WEB_URL=http://localhost:3000
-API_URL=http://localhost:4000
+# Legacy API_URL is removed from Next.js during the approved migration.
 CORS_ALLOWED_ORIGINS=http://localhost:3000
 S3_CORS_ALLOWED_ORIGINS=http://localhost:3000
 DATABASE_URL=postgresql://doxai:LOCAL_PASSWORD@localhost:5432/doxai
 REDIS_URL=redis://localhost:6379
 
-AUTH_SECRET=REPLACE_WITH_RANDOM_LOCAL_SECRET
-AUTH_COGNITO_ID=REPLACE_WITH_COGNITO_CLIENT_ID
-AUTH_COGNITO_SECRET=REPLACE_WITH_COGNITO_CLIENT_SECRET
-AUTH_COGNITO_ISSUER=https://cognito-idp.REGION.amazonaws.com/POOL_ID
+# Current Express-only authentication settings; generate independent random keys.
+NEXT_PUBLIC_API_URL=http://localhost:4000
+AUTH_COOKIE_SECRET=REPLACE_WITH_32_RANDOM_BYTES_BASE64
+AUTH_CSRF_SECRET=REPLACE_WITH_SEPARATE_32_RANDOM_BYTES_BASE64
 COGNITO_USER_POOL_ID=REPLACE_WITH_POOL_ID
-COGNITO_CLIENT_ID=REPLACE_WITH_SAME_COGNITO_CLIENT_ID
-COGNITO_DOMAIN=REPLACE_WITH_COGNITO_DOMAIN
+COGNITO_CLIENT_ID=REPLACE_WITH_COGNITO_CLIENT_ID
+COGNITO_CLIENT_SECRET=REPLACE_WITH_COGNITO_CLIENT_SECRET
+AUTH_LOGIN_MAX_AGE_SECONDS=28800
+AUTH_REFRESH_MAX_AGE_SECONDS=86400
+AUTH_PROVIDER_TIMEOUT_MS=10000
+AUTH_MAX_LOGINS_PER_USER=10
+TRUST_PROXY_CIDRS=
 
 AWS_REGION=REPLACE_WITH_REGION
 AWS_S3_BUCKET=REPLACE_WITH_PRIVATE_BUCKET
@@ -869,11 +947,12 @@ WORKER_CONCURRENCY=1
 MAX_JOB_ATTEMPTS=3
 ```
 
-- Next.js receives Auth.js/Cognito client secrets and the server-only API_URL; it does not receive database, Redis, S3 credentials or OpenAI secrets. AUTH_SECRET replaces the earlier AUTH_SESSION_SECRET name.
-- Express receives Cognito verifier settings, database/Redis connections and S3/OpenAI settings as needed; it does not receive AUTH_SECRET or the Cognito client secret. The worker receives only its required database/Redis/S3/OpenAI settings.
-- Register the exact Auth.js callback /api/auth/callback/cognito for localhost and the chosen production frontend origin in Cognito. Configure matching allowed sign-out URLs; reject arbitrary return URLs.
-- For Compose, override DATABASE_URL and REDIS_URL to use postgres and redis service hostnames; Next.js API_URL uses the api service hostname locally. Browser-facing S3 URLs must be reachable from the browser.
-- Production uses NODE_ENV=production, the Vercel/custom frontend origin for WEB_URL, and https://api.your-domain.com for server-only API_URL. Restrict origins to explicitly approved hosts, including any intentionally supported previews; never allow all Vercel preview origins.
+- The actual .env.example is the runnable settings contract. Generate distinct 32-byte base64 cookie/CSRF keys; never commit their values. Existing local keys were added without exposing them. No cloud app-client changes were made.
+- Next.js receives only public NEXT_PUBLIC_API_URL (an exact API origin, not a secret) and UI/runtime settings. AUTH_SECRET, AUTH_COGNITO_* and COGNITO_DOMAIN have been removed from the web launcher/configuration. No Cognito client secret, cookie/CSRF key, database/Redis/S3 credential or OpenAI key reaches Next.js.
+- Express receives COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, COGNITO_CLIENT_SECRET, AWS_REGION, API-only cookie/CSRF encryption/signing keys, WEB_URL/exact CORS origins, database connections and required queue/S3/OpenAI settings. The worker receives only its required database/BullMQ/S3/OpenAI settings, never auth keys.
+- The custom SDK flow requires no OAuth callback/logout URLs or Cognito hosted domain. Enable USER_PASSWORD_AUTH, token revocation, verified email/self-registration and the bounded non-rotating refresh configuration in an already authorized app client only when cloud configuration is explicitly authorized. Unsupported challenge/device modes fail explicitly.
+- Compose overrides DATABASE_URL and BullMQ REDIS_URL with service hostnames; browser NEXT_PUBLIC_API_URL must use a browser-reachable published origin, never http://api:4000. Environment changes do not authorize cloud configuration.
+- Production uses https://app.example.com and https://api.example.com with exact credentialed CORS and host-only Secure cookies. Unrelated default Vercel/API domains are not an accepted direct-cookie configuration. Preview origins require explicit same-site configuration; never wildcard all Vercel previews.
 - Production S3 access uses EC2 IAM roles/default credential provider chain with no static AWS credential values. Local developers may use their own AWS profile/temporary credentials; shared production resources must not be required for tests. Mock Cognito, S3 and OpenAI in automated tests and clearly document real-service requirements for a manual end-to-end run.
 - Add validated limits for request/LLM/context tokens, timeouts, parser resources, backlog, rate/spend budgets and cleanup grace periods during the owning milestone. All limits need a single documented default; configuration-boundary tests are deferred to Phase 8.
 
@@ -904,9 +983,9 @@ docker compose up --build
 
 - Deploy the Next.js application from apps/web.
 - Support npm workspaces and shared packages.
-- Configure the server-only production backend API URL and bounded BFF timeouts; only JSON control/chat traffic traverses Vercel. PDFs transfer directly with S3 grants.
-- Configure Auth.js/Cognito callback and logout URLs, encrypted cookies, explicit refresh and production origin/CSRF checks.
-- Store server-side authentication secrets securely.
+- Configure the public browser API origin and a same-site HTTPS custom frontend domain. Browser JSON/auth requests call Express directly with credentials; PDF bytes transfer directly with S3 grants. No Auth.js authentication/BFF remains.
+- Configure Express cookie/refresh/Origin/CSRF/CORS settings and matching same-site API hostname; authenticate only with verified cookie tokens and live revocation metadata.
+- Keep Cognito client secret and cookie/CSRF keys only in the backend; no authentication secrets are needed on Vercel.
 - Use the Vercel Hobby plan where eligible.
 
 ### Production backend — AWS EC2
@@ -932,7 +1011,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ### Networking and security
 
-- Configure Nginx to forward API requests to Express with bounded JSON body/header sizes and upstream timeouts aligned with BFF and AI deadlines. Trust forwarded client IPs only from known proxies. Do not allow arbitrary X-Forwarded-For values to bypass rate limits.
+- Configure Nginx to forward API requests to Express with bounded JSON body/header sizes and upstream timeouts aligned with browser/API and AI deadlines. Trust forwarded client IPs only from known proxies. Do not allow arbitrary X-Forwarded-For values to bypass rate limits.
 - Configure HTTPS using Let's Encrypt and a suitable hostname.
 - Expose only HTTP and HTTPS application ports publicly.
 - Restrict SSH access to authorized IP addresses.
@@ -1026,16 +1105,18 @@ A temporarily unavailable answer is preferable to a confidently incorrect or una
 ### Production architecture
 
 - Next.js frontend is deployed independently on Vercel.
-- Browser control requests use the Auth.js-protected Next.js BFF; Next.js forwards verified-session Cognito access tokens to Express over HTTPS REST APIs. S3 presigned grants transfer PDF bytes directly between the browser and private S3.
+- Target after approval: browser JSON/auth requests call Express over credentialed HTTPS REST APIs on a same-site API hostname. Express manages Cognito AWS SDK authentication and HttpOnly token cookies. Next.js remains the independently deployed Vercel UI; presigned PDF transfers remain browser-to-S3.
 - Express, BullMQ worker, PostgreSQL, Redis and Nginx run as separate Docker containers on a single AWS EC2 instance.
 - Nginx acts as the public reverse proxy.
 - PostgreSQL, Redis and Express communicate through a private Docker network.
 - AWS Cognito, AWS S3 and OpenAI remain external services.
 - Infrastructure costs must be minimized by using eligible free-tier allowances and AWS credits.
 
-## 22. Design review status and implementation gates
+## 22. Historical design review and implementation records
 
-Approved direction: retain the modular monolith, existing TypeScript/npm stack, PostgreSQL/pgvector/Prisma, BullMQ/Redis, Cognito, S3, OpenAI, Vercel and single-EC2 Docker Compose deployment. Add Auth.js as the requested session integration; no new hosting service or RAG framework is introduced.
+Historical note: the following records describe prior work. Auth.js/BFF/Redis-rate-limit instructions here are superseded by the proposed revision in section 6, which the user subsequently approved and implemented locally. No past test/build result validates that new design.
+
+Previously approved direction: retain the modular monolith, existing TypeScript/npm stack, PostgreSQL/pgvector/Prisma, BullMQ/Redis, Cognito, S3, OpenAI, Vercel and single-EC2 Docker Compose deployment. Add Auth.js as the requested session integration; no new hosting service or RAG framework is introduced.
 
 The design specifies atomic answer/lifecycle commits, transitive provenance, unavailable historical citations, durable upload/queue recovery, fenced worker attempts, post-deployment security tests, bounded file grants, deletion-safe recovery and operational acceptance criteria. Authentication/storage and ingestion implementations are now present with the local validation recorded in their milestones; real-provider acceptance, RAG, full deletion workflows and production guarantees remain outstanding.
 
@@ -1102,3 +1183,41 @@ Chat admission and every answer/dependency commit lock the authenticated user ro
 API input/history/context limits use conservative UTF-8 byte bounds rather than CPU-heavy tokenization on the request event loop. Daily reservations cover the embedding plus the maximum two generation calls and remain charged after failures. API and worker now receive their required OpenAI secrets; Next.js remains a thin session/BFF process without the OpenAI key. Citation metadata does not issue file capabilities; the source-viewer milestone must integrate Express-authorized exact-version grants rather than rely on browser version checks. Capacity leases survive conversation deletion until the bounded in-flight request finishes or expires.
 
 Final local verification: current lint/strict-type/format checks and API/web builds passed; final Docker images compile the backend and the compiled worker is healthy. All three applied migration checksums match local SQL. Read-only history queries execute, missing conversation/citation resources return 404, and no capacity leases remain from verification. Supported citations are accepted; unknown/invented/mismatched/unclosed markers and uncited follow-on sentences are rejected in manual examples. Dependency auditing reported zero vulnerabilities. Concurrency/source-change/provider-failure semantics were reviewed in code; their automated regression coverage and real-provider answer evaluation remain explicitly deferred/unverified. Phase 5 was not started and no cloud resources were provisioned.
+
+### Frontend implementation decisions
+
+The browser only reads safe Auth.js session fields and calls typed same-origin BFF helpers. Mutations reacquire a coalesced CSRF token and retry only a pre-mutation CSRF rejection. No provider tokens, document contents or file capabilities are stored in browser persistence. Workspace refresh results are fenced to the session snapshot. Processing polls slow down after terminal state and pause for hidden tabs. Chat pagination preserves its oldest cursor; a document lifecycle change refreshes the visible history and clears selected sources rather than carrying an old source panel forward.
+
+The citation file-grant route participates in user/conversation/document/version locking and checks every inherited dependency before signing. File URLs never become client route parameters or persisted conversation fields. The PDF viewer renders page content to canvas without interactive annotations/scripts, uses no-referrer pages and no-store S3 responses, destroys the loaded document at grant expiry, and reauthorizes explicitly before renewal/download. Browser rendering/range/expiry acceptance still requires real configured resources; a successful build does not prove it.
+
+Post-deployment regression additions: multi-tab session changes/expired refresh, upload completion recovery without duplicate documents, paginated refresh during replacement/deletion, exact-version citation grants including inherited dependencies, stale/unavailable viewer renewal without issuing grants, PDF range CORS/no-referrer/no-store behavior, dialog/drawer keyboard focus, responsive layouts, and signed-URL/token non-disclosure. No automated sources, runners, fixtures or test-only packages were added now.
+
+## 23. Authentication revision implementation follow-up
+
+The user approved implementation after the documented proposal. Auth.js, next-auth, Next auth/API-BFF/CSRF routes and their session helpers are removed. A small Next.js page middleware only expires known legacy cookie names/chunks; it neither authenticates nor forwards requests. Express owns custom registration/verification/resend/login/refresh/logout/profile/recovery APIs, cookie encryption, JWT verification, CSRF/CORS and PostgreSQL abuse limits. No provider tokens or passwords are persisted in Redis/PostgreSQL/browser storage or returned in JSON.
+
+Additional reset fencing is stored as AuthIdentityFence: a stable pool/email hash, generation, pending flag and timestamp. Reset admission marks a pending recovery before contacting Cognito; success revokes grants and advances the generation. Unknown provider/database outcomes remain fail closed until a fresh password-verified login after the provider timeout plus a 30-second recovery grace can revoke old grants and clear the fence. Concurrent newer recovery attempts are not cleared by older completions. No database lock spans a provider request. Hashes are pseudonymous metadata, not a claim of anonymization.
+
+Auth policy fixed-window defaults (IP/identifier) are defined in auth/routes.ts: registration 10/3 per 900s, login 30/10 per 900s, verification 30/10 per 900s, resend and forgot-password 10/3 per 900s, reset 20/5 per 900s, refresh 120/20 per 60s, logout 60/20 per 60s and CSRF 120 per IP/minute (also per login when present). Active-login maximum defaults to ten. Existing upload/download/chat limits retain their prior defaults and now use PostgreSQL conditional upserts. Bounded worker cleanup deletes expired rate buckets and grants older than expiry plus one day, then unreferenced old identity metadata. TRUST_PROXY_CIDRS defaults to no proxy trust; configure only known Nginx CIDRs at deployment.
+
+Runtime/Compose/process allowlists, .env.example, README and DECISIONS describe the new secret scope. Independent local cookie keys were generated only for missing root .env entries without printing them; existing credentials were preserved. Production requires same-site HTTPS custom frontend/API domains validated against the public/private suffix list. No domain, certificate, Cognito app-client or other cloud resource was changed. Password-auth provider flows require configured resources; placeholders intentionally return AUTH_NOT_CONFIGURED. MFA/new-password challenges, rotating refresh tokens and remembered-device flows are explicitly unsupported.
+
+Validation and remaining limits: static checks, builds/schema/migration and manual negative/local readiness observations do not establish hosted success or concurrency/security regression assurance. No automated tests, mocks, fixtures or test-only packages were added. Real Cognito registration/verification/login/refresh/revocation, production cookie/domain behavior and complete document-to-answer acceptance remain unverified. Phase 6 was not started; no deployment, provisioning, commit or push occurred.
+
+References: [Cognito InitiateAuth](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_InitiateAuth.html), [GetTokensFromRefreshToken](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_GetTokensFromRefreshToken.html), [GetUser](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_GetUser.html), [token revocation](https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html), [MDN Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie), [credentialed CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
+
+Final authentication revision validation: current lint/strict-type/format checks and API/web production builds passed after the readiness correction. All local Compose images built; the one-shot migration task completed without pending work, the refreshed compiled worker health command passed, and all four applied migration checksums match repository SQL. The worker has zero AUTH_/COGNITO_ environment keys, and Redis inspection found zero non-BullMQ keys. Dependency auditing reported zero vulnerabilities; npm confirms next-auth is absent. The custom browser login reached the controlled AUTH_NOT_CONFIGURED response through direct credentialed API/CSRF requests and cleared its password input. These observations do not validate successful hosted login/verification/refresh/revocation or authenticated document flows. Existing local development services are left running; no cloud action, automated suite or commit was performed.
+
+Backup/recovery follow-up for the deployment milestone: invalidate restored AuthGrant records (and rotate cookie keys if appropriate) before opening restored traffic, in addition to deletion-journal reconciliation. A database backup must not resurrect previously revoked logins. Regression/recovery validation remains in Phase 8.
+
+## 24. Structured generation and citation correction
+
+The confirmed handbook failure was successful keyword retrieval followed by ANSWERED provider JSON missing inline source markers. Validation correctly rejected it, but the generator incorrectly reported exhausted validation retries as insufficient evidence. Semantic thresholds are unchanged.
+
+Provider output now contains bounded plain-text segments with explicit source IDs plus exact source quotes. Express constructs markers for every sentence/line and retains the existing final answer/source/quote/marker/size checks and atomic lifecycle revalidation. Model-injected markers, unknown or duplicate source IDs, uncited segments, unused/duplicate citations and non-verbatim quotes are rejected. Retry feedback identifies the failure without echoing provider output or document text. Empty context and valid empty-segment abstentions retain INSUFFICIENT_EVIDENCE; exhausted invalid output raises 502 GENERATION_VALIDATION_FAILED and the existing service records FAILED/errorCode. The frontend displays a distinct citation-check failure, including after history reload. An explicit retry after this terminal failure uses a fresh request ID; ambiguous network retries retain their original idempotency key. No schema migration, retrieval threshold or document data change is required.
+
+The user explicitly approved focused regression tests as an exception to the earlier blanket deferral. Tests use Node's built-in runner and existing tsx without new dependencies; CI runs the focused command. Broad post-deployment security/lifecycle suites remain deferred. Validation: 24 focused regression tests passed, including marker construction, multi-sentence/multi-source output, exact quote normalization/rejection, unknown/duplicate/unused sources, malformed output, truncation, transport errors, precise retry feedback and exhausted-validation versus genuine-abstention behavior. Root lint/strict types/format checks and API/web production builds passed. Read-only replay of both original uploaded-handbook questions through the real configured OpenAI embedding/retrieval/generation pipeline returned ANSWERED with one exact-match source citation from page 1 and three server-built markers each; final validation passed. Both retained zero semantic candidates and one keyword candidate at the unchanged 0.65 distance threshold. Existing answers were not rewritten, and no diagnostic answers were saved. Frontend health and API readiness returned 200 with PostgreSQL/Redis up. Live replay verifies the corrected pipeline, not a new authenticated browser submission or all semantic/prompt-injection behavior. No deployment, provisioning or commit occurred.
+
+### Approved implementation checkpoint — 12 December 2026
+
+The user approved recording progress and committing the existing implementation with the structured-generation correction. The working tree includes the previously approved frontend workspace, custom Express/Cognito cookie authentication and the focused citation-generation fix. Section 24 records executed checks and read-only real-provider handbook verification; it does not claim full authenticated browser, semantic evaluation or broader security acceptance. The committed environment template contains placeholders only; the active local .env is excluded. Phase 6 remains the next incomplete milestone; it has not been authorized or started. No push, deployment or provisioning is included in this checkpoint.

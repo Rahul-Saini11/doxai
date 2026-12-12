@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -18,13 +18,7 @@ const allowed = [
   'PORT',
   'TERM',
   'CI',
-  'API_URL',
-  'WEB_URL',
-  'AUTH_SECRET',
-  'AUTH_COGNITO_ID',
-  'AUTH_COGNITO_SECRET',
-  'AUTH_COGNITO_ISSUER',
-  'COGNITO_DOMAIN',
+  'NEXT_PUBLIC_API_URL',
   'NEXT_TELEMETRY_DISABLED',
   'VERCEL',
   'VERCEL_ENV',
@@ -39,6 +33,22 @@ for (const key of allowed) {
     (['PORT', 'NODE_ENV'].includes(key) ? undefined : local[key]);
   if (value !== undefined) env[key] = value;
 }
+// Serve the pinned PDF.js worker and data files from our own origin.
+const pdfAssets = new URL('../public/pdfjs/6.5.438/', import.meta.url);
+mkdirSync(pdfAssets, { recursive: true });
+for (const folder of ['cmaps', 'standard_fonts', 'wasm', 'iccs'])
+  cpSync(
+    new URL(`../../../node_modules/pdfjs-dist/${folder}/`, import.meta.url),
+    new URL(`${folder}/`, pdfAssets),
+    { recursive: true },
+  );
+cpSync(
+  new URL(
+    '../../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+    import.meta.url,
+  ),
+  new URL('pdf.worker.min.mjs', pdfAssets),
+);
 const mode = process.argv[2];
 if (!mode || !['dev', 'build', 'start'].includes(mode))
   throw new Error('Invalid web command');

@@ -1,3 +1,4 @@
+import { cleanAuthMetadata } from './auth-maintenance.js';
 import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '../infrastructure/database/index.js';
 import type { PrivateStorage } from '../infrastructure/storage.js';
@@ -46,6 +47,7 @@ export function createReconciler(
     heartbeat.unref();
     const stopped = () => !valid || signal.aborted;
     try {
+      await cleanAuthMetadata(db);
       const expired = await db.documentVersion.findMany({
         where: {
           status: 'PROCESSING',

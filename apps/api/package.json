@@ -13,9 +13,11 @@
     "db:validate": "prisma validate",
     "worker:dev": "tsx scripts/dev.ts worker",
     "worker:start": "node dist/workers/main.js",
-    "worker:health": "node dist/workers/health.js"
+    "worker:health": "node dist/workers/health.js",
+    "test:rag": "node --import tsx --test tests/generation.test.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "3.1189.0",
     "@aws-sdk/client-s3": "3.1189.0",
     "@aws-sdk/s3-presigned-post": "3.1189.0",
     "@aws-sdk/s3-request-presigner": "3.1189.0",
@@ -32,6 +34,7 @@
     "pdfjs-dist": "6.5.438",
     "pg": "8.23.1",
     "pino": "10.4.0",
+    "tldts": "7.6.7",
     "zod": "4.6.7"
   },
   "devDependencies": {

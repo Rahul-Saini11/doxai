@@ -8,6 +8,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.next/**',
       '**/dist/**',
+      'apps/web/public/pdfjs/**',
       '**/next-env.d.ts',
       'apps/api/src/infrastructure/database/generated/**',
     ],

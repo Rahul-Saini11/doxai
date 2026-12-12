@@ -10,7 +10,9 @@ import {
 } from 'aws-jwt-verify/error';
 import type { ApiConfig } from '../config/env.js';
 
-export type VerifyAccessToken = (token: string) => Promise<{ sub: string }>;
+export type VerifyAccessToken = (
+  token: string,
+) => Promise<{ sub: string; exp: number }>;
 export function createVerifier(config: ApiConfig) {
   return CognitoJwtVerifier.create({
     userPoolId: config.COGNITO_USER_POOL_ID,

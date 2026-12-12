@@ -12,14 +12,23 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - name: Configure isolated local services
-        run: cp .env.example .env
+        run: |
+          cp .env.example .env
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { randomBytes } from 'node:crypto';
+          let env = readFileSync('.env', 'utf8');
+          for (const name of ['AUTH_COOKIE_SECRET', 'AUTH_CSRF_SECRET'])
+            env = env.replace(new RegExp('^' + name + '=.*$', 'm'), name + '=' + randomBytes(32).toString('base64'));
+          writeFileSync('.env', env, { mode: 0o600 });
+          JS
       - run: npm ci
       - run: npm run check
+      - run: npm run test:rag -w @doxai/api
       - run: npm audit --audit-level=high
       - run: npm run build
         env:
-          WEB_URL: https://localhost:3000
-          API_URL: http://localhost:4000
+          NEXT_PUBLIC_API_URL: http://localhost:4000
           NEXT_TELEMETRY_DISABLED: 1
       - name: Start and verify Compose
         run: docker compose up --build -d --wait

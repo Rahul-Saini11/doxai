@@ -35,39 +35,38 @@ export const insufficientEvidence = () => ({
 export type ValidatedAnswer = z.infer<typeof answerSchema>;
 const normalize = (text: string) =>
   text.normalize('NFKC').replace(/\s+/gu, ' ').trim();
-export function validateAnswer(
+export function inspectAnswer(
   input: unknown,
   sources: SourceChunk[],
-): ValidatedAnswer | null {
+): AnswerValidation {
+  const reject = (code: string): AnswerValidation => ({ ok: false, code });
   const parsed = answerSchema.safeParse(input);
   if (!parsed.success || Buffer.byteLength(parsed.data.answer) > 12000)
-    return null;
+    return reject('INVALID_ANSWER_SHAPE_OR_SIZE');
   const answer = parsed.data;
   if (answer.status === 'INSUFFICIENT_EVIDENCE')
     return answer.citations.length === 0 &&
       !/\[[sS][^\]]*\]/.test(answer.answer)
-      ? insufficientEvidence()
-      : null;
-  if (!answer.citations.length) return null;
+      ? { ok: true, answer: insufficientEvidence() }
+      : reject('ABSTENTION_HAS_CITATIONS');
+  if (!answer.citations.length) return reject('MISSING_CITATIONS');
   const ids = new Set<string>();
   for (const citation of answer.citations) {
     const source = sources.find(
       (source) => source.sourceId === citation.sourceId,
     );
     const quote = normalize(citation.quote);
-    if (
-      !source ||
-      ids.has(citation.sourceId) ||
-      quote.length < 8 ||
-      quote.length > 600 ||
-      !normalize(source.content).includes(quote)
-    )
-      return null;
+    if (!source) return reject('UNKNOWN_CITATION_SOURCE');
+    if (ids.has(citation.sourceId)) return reject('DUPLICATE_CITATION_SOURCE');
+    if (quote.length < 8 || quote.length > 600)
+      return reject('INVALID_QUOTE_LENGTH');
+    if (!normalize(source.content).includes(quote))
+      return reject(`QUOTE_NOT_IN_SOURCE:${citation.sourceId}`);
     ids.add(citation.sourceId);
   }
   const markers = answer.answer.match(/\[[sS][^\]\r\n]*\]/g) ?? [];
   if ((answer.answer.match(/\[\s*[sS]/g) ?? []).length !== markers.length)
-    return null;
+    return reject('MALFORMED_INLINE_MARKER');
   if (
     !markers.length ||
     markers.some(
@@ -75,12 +74,12 @@ export function validateAnswer(
         !/^\[S[1-9]\d*\]$/.test(marker) || !ids.has(marker.slice(1, -1)),
     )
   )
-    return null;
+    return reject('MISSING_OR_UNKNOWN_INLINE_MARKER');
   if (
     ids.size !== new Set(markers.map((marker) => marker.slice(1, -1))).size ||
     /\[\s*\d+\s*\]/.test(answer.answer)
   )
-    return null;
+    return reject('CITATION_MARKER_MISMATCH');
   // Accept PLAN's punctuation-before-marker form, but require a marker for every sentence/line.
   const attached = answer.answer.replace(
     /([.!?])\s*((?:\[S[1-9]\d*\]\s*)+)/g,
@@ -93,12 +92,26 @@ export function validateAnswer(
     !sentences.length ||
     sentences.some((sentence) => !/\[S[1-9]\d*\]/.test(sentence))
   )
-    return null;
+    return reject('UNCITED_SENTENCE');
   return {
-    ...answer,
-    citations: answer.citations.map((citation) => ({
-      ...citation,
-      quote: normalize(citation.quote),
-    })),
+    ok: true,
+    answer: {
+      ...answer,
+      citations: answer.citations.map((citation) => ({
+        ...citation,
+        quote: normalize(citation.quote),
+      })),
+    },
   };
+}
+
+export type AnswerValidation =
+  { ok: true; answer: ValidatedAnswer } | { ok: false; code: string };
+
+export function validateAnswer(
+  input: unknown,
+  sources: SourceChunk[],
+): ValidatedAnswer | null {
+  const result = inspectAnswer(input, sources);
+  return result.ok ? result.answer : null;
 }

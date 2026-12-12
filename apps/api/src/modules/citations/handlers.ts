@@ -13,3 +13,13 @@ export function createCitationHandler(
     });
   };
 }
+export function createCitationFileHandler(
+  service: CitationService,
+): RequestHandler {
+  return async (req, res) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.json(
+      await service.file(authenticatedUser(res).id, String(req.params.id)),
+    );
+  };
+}

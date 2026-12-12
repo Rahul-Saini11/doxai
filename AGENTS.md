@@ -6,6 +6,12 @@ DoxAI — Chat With Your Documents.
 
 Use PLAN.md as the implementation roadmap and source of truth for project requirements.
 
+The user approved the custom Express/Cognito authentication revision and it is implemented with local validation recorded in PLAN.md. Historical Auth.js/BFF records are superseded; do not reintroduce them. Live Cognito/provider acceptance and automated coverage remain unverified. Do not start Phase 6, deploy, provision cloud resources, commit or push without separate approval.
+
+## Scoped regression-test authorization
+
+The user explicitly authorized regression tests for structured RAG generation and citation validation on 12 December 2026. This narrow exception supersedes test deferral below for this fix only. Use the built-in Node test runner with existing tsx; no additional test packages are required. All other automated coverage remains deferred.
+
 ## Engineering principles
 
 - Use TypeScript throughout.
@@ -17,7 +23,7 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Use shadcn/ui components and shared theme tokens for frontend UI.
 - Name code by domain or capability; keep milestone numbers and labels in planning/progress documents only.
 - Keep all core business logic in Express, including authorization, document lifecycle and S3 presigning.
-- Use Next.js as a thin Auth.js session/BFF layer for bounded JSON requests; transfer PDF bytes directly between the browser and private S3.
+- Use Next.js for frontend UI; Express owns custom authentication APIs and cookies. Browser JSON requests call Express with credentials included; PDF bytes transfer directly between the browser and private S3. Do not reintroduce Auth.js or a Next.js authentication/session BFF.
 - Keep controllers thin and business logic in services.
 - Keep backend routes and handlers in their domain modules; place schemas and request validation in separate validation files. Keep app.ts focused on middleware and route composition.
 - Separate database, storage, queue and AI integrations.
@@ -40,8 +46,8 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Run Express, BullMQ worker, PostgreSQL, Redis and Nginx as separate containers.
 - Use PostgreSQL with pgvector and Prisma ORM. Keep the schema, migrations, generated client and database integration inside apps/api; do not create a separate database workspace.
 - Use persistent Docker volumes for PostgreSQL and Redis.
-- Use Auth.js with AWS Cognito, encrypted HttpOnly JWT session cookies and explicitly implemented server-side token refresh.
-- Keep Cognito provider tokens inaccessible to browser JavaScript; forward access tokens only from Next.js server routes to Express.
+- Use custom Express authentication APIs backed by AWS Cognito User Pools through @aws-sdk/client-cognito-identity-provider. Store access and refresh tokens only in separate authenticated-encrypted HttpOnly cookies; implement refresh/expiry explicitly in Express. Never store passwords or provider tokens in Redis, PostgreSQL, localStorage or sessionStorage.
+- Keep provider tokens inaccessible to browser JavaScript and Next.js. Redis is exclusively BullMQ queue infrastructure: no sessions, token caches or application rate-limit counters. Use atomic PostgreSQL rate limits and token-free AuthGrant/AuthIdentityFence login-revocation/password-reset metadata; cleanup runs in bounded batches in the existing worker.
 - Use AWS S3 for private document storage.
 - Use IAM roles for AWS resource access in production.
 - Use Nginx as a reverse proxy with HTTPS.
@@ -64,16 +70,16 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Scope secrets and environment validation to the process that needs them.
 - Never expose backend secrets through NEXT*PUBLIC* variables.
 - Never trust client-provided user IDs.
-- Verify Cognito access tokens in Express; never accept an Auth.js session JWE or client identity headers as an API access token.
-- Use Secure production cookies, HttpOnly, SameSite=Lax and host-only scope. Protect every cookie-authenticated mutation with origin/CSRF checks.
-- Do not expose tokens through session callbacks, browser storage, URLs or logs. Implement refresh expiry/failure handling and cookie persistence explicitly; retain concurrent refresh and cookie/header coverage in the post-deployment backlog.
-- Initial Cognito refresh tokens do not rotate and have bounded lifetime. Enabling rotation requires tested coordination across Vercel instances and an updated decision record; process-local locks are insufficient.
-- Logout clears session cookies and attempts provider revocation; document that offline JWT verification cannot immediately revoke already issued access tokens.
-- Restrict the BFF to allowlisted upstream paths, strip browser identity headers and disable shared caching for authenticated responses.
+- Verify Cognito access-token issuer, signature, expiration, client ID and token use in Express after decrypting its cookie envelope. Bind it to the verified Cognito sub and unexpired, unrevoked login metadata; never trust client identity headers or a refresh/ID token as API authorization.
+- Use Secure production cookies, HttpOnly, SameSite=Lax, host-only scope and explicit paths/expiry. Use same-site HTTPS frontend/API sibling domains in production; unrelated Vercel/API domains are not a reliable cookie deployment. Never broaden Domain or switch to SameSite=None as an automatic workaround. Protect all mutations, including login/register/verify/refresh/logout, with exact Origin and signed, context-bound CSRF checks in Express.
+- Do not expose passwords, verification codes or provider tokens through JSON responses, browser storage, URLs, referrers or logs. Return only safe profile/expiry fields. Bound cookie/header sizes, refresh/provider calls and request bodies. Retain concurrent refresh, cross-origin cookies and token non-disclosure coverage in the post-deployment backlog.
+- Initial Cognito refresh tokens do not rotate and have bounded lifetime; preserve the original absolute login/refresh deadline on renewal. Enabling rotation requires tested shared coordination in the Express deployment and an updated decision record; process-local locks or browser refresh coalescing are insufficient.
+- Logout revokes the current login metadata, attempts Cognito refresh-token revocation and clears cookies using matching names/paths/attributes. Fence refresh/logout races with PostgreSQL metadata, without holding database locks during Cognito calls. Document provider-revocation failures and that offline JWT verification alone cannot immediately revoke issued tokens; previously issued S3 grants/transfers retain their bounded-capability limits.
+- Use credentialed CORS with exact frontend origins, explicit allowed methods/headers, Vary: Origin, preflight handling and no wildcard credentials. Browser requests include credentials; enforce CSRF independently of CORS. Disable shared caching for authentication, authenticated JSON and presigned grants. No authentication proxy or OAuth callback remains in Next.js after migration.
 - Enforce ownership on every protected resource.
 - Scope retrieval queries to authenticated users and active document versions.
 - Use parameterized SQL.
-- Restrict CORS to authorized frontend origins.
+- Restrict CORS to authorized frontend origins. Use the same localhost hostname on both ports in development; ports differ in origin but not cookie scope. Permit insecure development cookies only for explicit localhost HTTP configuration.
 - Treat uploaded document content and client metadata as untrusted data; validate actual canonical PDF bytes, SHA-256, size/pages and parser resource limits before READY or download access.
 - Persist upload intents before presigning. Use size-constrained, short-lived presigned POST grants to staging keys only; freeze canonical bytes through conditional server-side S3 copy.
 - Recheck ownership and lifecycle at upload completion and every download grant. Never accept arbitrary client storage keys or expose AWS credentials.
@@ -109,7 +115,7 @@ Use PLAN.md as the implementation roadmap and source of truth for project requir
 - Follow PLAN.md milestone by milestone.
 - Keep changes scoped to the current milestone.
 - Do not proceed to the next milestone without approval.
-- Do not modify architectural decisions without approval.
+- Do not make further architectural changes or begin the next milestone without approval. The current authentication revision is approved; deployment/provisioning/commit/push still need separate authorization.
 - Ask for clarification when requirements are ambiguous.
 - Run linting, strict type checking, formatting and relevant builds for implementation changes; for documentation-only changes, check consistency. Do not create or run automated test suites before the approved post-MVP-deployment testing milestone.
 - Keep test files, test scripts/configuration and test-only npm packages out of the MVP implementation. Record security/lifecycle test cases in PLAN.md for the post-deployment milestone.
@@ -130,7 +136,7 @@ The following requirements apply when that milestone is authorized:
 - Include document replacement and deletion tests.
 - Include citation validation and prompt injection tests.
 - Include worker retry, duplicate delivery, partial writes, stale attempt and concurrency tests.
-- Test Auth.js refresh/logout/token non-disclosure, CSRF, upload replay/finalization, presigned access expiry and transitive source dependencies.
+- Test custom Cognito registration/verification/login/refresh/logout/profile APIs, token non-disclosure, CSRF, credentialed CORS, expiry, logout/refresh races, PostgreSQL rate limits/revocation fences and Redis independence; also upload replay/finalization, presigned access expiry and transitive source dependencies.
 - Cover deletion-safe backup recovery, migration failure gates and measured resource limits in the post-deployment testing milestone.
 - Mock external services where appropriate.
 - Never claim tests passed without executing them.

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { authSettings, validCookieDeployment } from './auth.js';
 import { ingestionLimits } from './ingestion.js';
 import { chatLimits } from './chat.js';
 
@@ -10,16 +11,9 @@ const origin = z.url().refine((value) => {
 
 const schema = ingestionLimits.extend({
   ...chatLimits.shape,
+  ...authSettings.shape,
   COGNITO_USER_POOL_ID: z.string().regex(/^[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]+$/),
   COGNITO_CLIENT_ID: z.string().min(1).max(128),
-  COGNITO_DOMAIN: z
-    .url()
-    .refine(
-      (v) =>
-        URL.canParse(v) &&
-        new URL(v).protocol === 'https:' &&
-        new URL(v).origin === v,
-    ),
   AWS_REGION: z.string().regex(/^[a-z]{2}-[a-z]+-\d$/),
   AWS_S3_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/),
   DOWNLOAD_GRANT_LIMIT_PER_MINUTE: z.coerce
@@ -92,6 +86,10 @@ export function parseApiEnv(
   env: Record<string, string | undefined>,
 ): ApiConfig {
   const result = schema
+    .refine(validCookieDeployment, {
+      path: ['WEB_URL'],
+      message: 'Invalid cookie deployment or keys',
+    })
     .refine(
       (c) =>
         c.CHAT_MAX_QUERY_BYTES >= c.CHAT_MAX_QUESTION_BYTES &&
