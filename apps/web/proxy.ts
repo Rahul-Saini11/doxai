@@ -1,6 +1,31 @@
 import { NextResponse, type NextRequest } from 'next/server';
-// Cutover cleanup only: never decrypt credentials, authenticate or forward API traffic.
+// Transport filtering only: Express owns authentication and cookie encryption.
 export function proxy(request: NextRequest) {
+  if (
+    request.nextUrl.pathname === '/api/v1' ||
+    request.nextUrl.pathname.startsWith('/api/v1/')
+  ) {
+    const headers = new Headers(request.headers);
+    const incoming = headers.get('cookie') ?? '';
+    if (Buffer.byteLength(incoming) > 14000)
+      return NextResponse.json(
+        { error: { code: 'COOKIES_TOO_LARGE' } },
+        { status: 431, headers: { 'Cache-Control': 'private, no-store' } },
+      );
+    // Do not send unrelated Vercel/platform cookies to the EC2 upstream.
+    const cookies = incoming
+      .split(';')
+      .filter((part) =>
+        /^(?:__Host-doxai_(?:access|context|csrf)|__Secure-doxai_refresh|doxai_(?:access|refresh|context|csrf))=/.test(
+          part.trim(),
+        ),
+      )
+      .join(';');
+    if (cookies) headers.set('cookie', cookies);
+    else headers.delete('cookie');
+    headers.delete('authorization');
+    return NextResponse.next({ request: { headers } });
+  }
   const response = NextResponse.next();
   const header = request.headers.get('cookie') ?? '';
   if (header.length <= 16000)
@@ -22,5 +47,12 @@ export function proxy(request: NextRequest) {
   return response;
 }
 export const config = {
-  matcher: ['/', '/auth', '/dashboard', '/documents', '/chat/:path*'],
+  matcher: [
+    '/',
+    '/auth',
+    '/dashboard',
+    '/documents',
+    '/chat/:path*',
+    '/api/v1/:path*',
+  ],
 };

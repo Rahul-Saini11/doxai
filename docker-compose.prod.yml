@@ -173,7 +173,8 @@ services:
       AUTH_COOKIE_SECRET: ${AUTH_COOKIE_SECRET:?Set AUTH_COOKIE_SECRET in .env}
       AUTH_CSRF_SECRET: ${AUTH_CSRF_SECRET:?Set AUTH_CSRF_SECRET in .env}
       WEB_URL: ${WEB_URL:?Set WEB_URL}
-      API_ORIGIN: ${API_ORIGIN:?Set API_ORIGIN}
+      API_ORIGIN: ${WEB_URL:?Set WEB_URL}
+      AUTH_TRANSPORT: same-origin-proxy
       TRUST_PROXY_CIDRS: 172.30.90.10/32
       AUTH_LOGIN_MAX_AGE_SECONDS: ${AUTH_LOGIN_MAX_AGE_SECONDS:-28800}
       AUTH_REFRESH_MAX_AGE_SECONDS: ${AUTH_REFRESH_MAX_AGE_SECONDS:-86400}
@@ -290,7 +291,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      API_HOST: ${API_HOST:?Set API_HOST}
+      API_HOST: ${EC2_PUBLIC_IP:?Set EC2_PUBLIC_IP}
       NGINX_ENVSUBST_FILTER: ^API_HOST$
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -333,7 +334,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      API_HOST: ${API_HOST:?Set API_HOST}
+      API_HOST: ${EC2_PUBLIC_IP:?Set EC2_PUBLIC_IP}
       NGINX_ENVSUBST_FILTER: ^API_HOST$
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -364,11 +365,11 @@ services:
       timeout: 3s
       retries: 5
   certbot:
-    image: certbot/certbot:v5.1.0
+    image: certbot/certbot:v5.4.0
     profiles:
       - maintenance
     environment:
-      API_HOST: ${API_HOST:?Set API_HOST}
+      EC2_PUBLIC_IP: ${EC2_PUBLIC_IP:?Set EC2_PUBLIC_IP}
       ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL}
     volumes:
       - certificates:/etc/letsencrypt

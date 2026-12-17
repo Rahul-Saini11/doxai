@@ -28,6 +28,13 @@ server {
     send_timeout 60s;
     add_header Strict-Transport-Security 'max-age=31536000' always;
     add_header Referrer-Policy no-referrer always;
+    # Enforce no-store even for Nginx-generated errors before Express responds.
+    proxy_hide_header Cache-Control;
+    proxy_hide_header CDN-Cache-Control;
+    proxy_hide_header Vercel-CDN-Cache-Control;
+    add_header Cache-Control 'private, no-store' always;
+    add_header CDN-Cache-Control no-store always;
+    add_header Vercel-CDN-Cache-Control no-store always;
     # Resolve the API again after container replacement instead of retaining a stale IP.
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $api_upstream http://api:4000;

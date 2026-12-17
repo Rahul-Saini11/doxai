@@ -18,7 +18,7 @@ const allowed = [
   'PORT',
   'TERM',
   'CI',
-  'NEXT_PUBLIC_API_URL',
+  'API_UPSTREAM_ORIGIN',
   'NEXT_TELEMETRY_DISABLED',
   'VERCEL',
   'VERCEL_ENV',

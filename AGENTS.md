@@ -6,7 +6,7 @@ DoxAI — Chat With Your Documents.
 
 Use PLAN.md as the implementation roadmap and source of truth for project requirements.
 
-The user approved the custom Express/Cognito authentication revision and it is implemented with local validation recorded in PLAN.md. Historical Auth.js/BFF records are superseded; do not reintroduce them. Live Cognito/provider acceptance and automated coverage remain unverified. Do not start Phase 6, deploy, provision cloud resources, commit or push without separate approval.
+The user approved the custom Express/Cognito authentication revision and it is implemented with local validation recorded in PLAN.md. Historical Auth.js/session-BFF records are superseded; do not reintroduce them. The user explicitly approved a thin same-origin Next.js/Vercel reverse proxy on 12 December 2026: it forwards bounded API traffic and opaque encrypted cookies only; Express retains all authentication and business logic. Live Cognito/provider acceptance and automated coverage remain unverified. Do not start Phase 6, deploy, provision cloud resources, commit or push without separate approval.
 
 ## Scoped regression-test authorization
 
@@ -23,7 +23,7 @@ The user explicitly authorized regression tests for structured RAG generation an
 - Use shadcn/ui components and shared theme tokens for frontend UI.
 - Name code by domain or capability; keep milestone numbers and labels in planning/progress documents only.
 - Keep all core business logic in Express, including authorization, document lifecycle and S3 presigning.
-- Use Next.js for frontend UI; Express owns custom authentication APIs and cookies. Browser JSON requests call Express with credentials included; PDF bytes transfer directly between the browser and private S3. Do not reintroduce Auth.js or a Next.js authentication/session BFF.
+- Use Next.js for frontend UI and the approved /api/v1 reverse proxy. Express owns custom authentication APIs and cookies; Next.js must never decrypt token cookies, call Cognito or implement session/auth business logic. Browser API requests use relative /api/v1 paths with credentials included; PDF bytes transfer directly between the browser and private S3. Do not reintroduce Auth.js.
 - Keep controllers thin and business logic in services.
 - Keep backend routes and handlers in their domain modules; place schemas and request validation in separate validation files. Keep app.ts focused on middleware and route composition.
 - Separate database, storage, queue and AI integrations.
@@ -47,10 +47,10 @@ The user explicitly authorized regression tests for structured RAG generation an
 - Use PostgreSQL with pgvector and Prisma ORM. Keep the schema, migrations, generated client and database integration inside apps/api; do not create a separate database workspace.
 - Use persistent Docker volumes for PostgreSQL and Redis.
 - Use custom Express authentication APIs backed by AWS Cognito User Pools through @aws-sdk/client-cognito-identity-provider. Store access and refresh tokens only in separate authenticated-encrypted HttpOnly cookies; implement refresh/expiry explicitly in Express. Never store passwords or provider tokens in Redis, PostgreSQL, localStorage or sessionStorage.
-- Keep provider tokens inaccessible to browser JavaScript and Next.js. Redis is exclusively BullMQ queue infrastructure: no sessions, token caches or application rate-limit counters. Use atomic PostgreSQL rate limits and token-free AuthGrant/AuthIdentityFence login-revocation/password-reset metadata; cleanup runs in bounded batches in the existing worker.
+- Keep plaintext provider tokens inaccessible to browser JavaScript and Next.js; only opaque authenticated-encrypted cookie envelopes pass through the transport proxy. Redis is exclusively BullMQ queue infrastructure: no sessions, token caches or application rate-limit counters. Use atomic PostgreSQL rate limits and token-free AuthGrant/AuthIdentityFence login-revocation/password-reset metadata; cleanup runs in bounded batches in the existing worker.
 - Use AWS S3 for private document storage.
 - Use IAM roles for AWS resource access in production.
-- Use Nginx as a reverse proxy with HTTPS.
+- Use Nginx as a reverse proxy with HTTPS. For the approved domain-free deployment use a publicly trusted Let’s Encrypt IP certificate, Certbot 5.4+ webroot support and automated short-lived certificate renewal. Never disable upstream TLS verification or deploy a self-signed certificate.
 - Keep database and Redis ports inaccessible from the public internet.
 - Maintain separate local and production Docker Compose configurations.
 - Include health checks and container restart policies.
@@ -71,11 +71,11 @@ The user explicitly authorized regression tests for structured RAG generation an
 - Never expose backend secrets through NEXT*PUBLIC* variables.
 - Never trust client-provided user IDs.
 - Verify Cognito access-token issuer, signature, expiration, client ID and token use in Express after decrypting its cookie envelope. Bind it to the verified Cognito sub and unexpired, unrevoked login metadata; never trust client identity headers or a refresh/ID token as API authorization.
-- Use Secure production cookies, HttpOnly, SameSite=Lax, host-only scope and explicit paths/expiry. Use same-site HTTPS frontend/API sibling domains in production; unrelated Vercel/API domains are not a reliable cookie deployment. Never broaden Domain or switch to SameSite=None as an automatic workaround. Protect all mutations, including login/register/verify/refresh/logout, with exact Origin and signed, context-bound CSRF checks in Express.
+- Use Secure production cookies, HttpOnly, SameSite=Lax, host-only scope and explicit paths/expiry. Use the approved same-origin HTTPS frontend API surface in production. Configure AUTH_TRANSPORT=same-origin-proxy and make public API_ORIGIN equal WEB_URL, with one exact allowed browser origin. The separately trusted HTTPS EC2 upstream can be an IP certificate endpoint; it is not the browser cookie origin. Never broaden Domain or switch to SameSite=None as an automatic workaround. Protect all mutations, including login/register/verify/refresh/logout, with exact Origin and signed, context-bound CSRF checks in Express. Only GET CSRF bootstrap may accept missing Origin when proxy mode and strict same-origin Fetch Metadata identify a browser fetch; never apply that exception to mutations.
 - Do not expose passwords, verification codes or provider tokens through JSON responses, browser storage, URLs, referrers or logs. Return only safe profile/expiry fields. Bound cookie/header sizes, refresh/provider calls and request bodies. Retain concurrent refresh, cross-origin cookies and token non-disclosure coverage in the post-deployment backlog.
 - Initial Cognito refresh tokens do not rotate and have bounded lifetime; preserve the original absolute login/refresh deadline on renewal. Enabling rotation requires tested shared coordination in the Express deployment and an updated decision record; process-local locks or browser refresh coalescing are insufficient.
 - Logout revokes the current login metadata, attempts Cognito refresh-token revocation and clears cookies using matching names/paths/attributes. Fence refresh/logout races with PostgreSQL metadata, without holding database locks during Cognito calls. Document provider-revocation failures and that offline JWT verification alone cannot immediately revoke issued tokens; previously issued S3 grants/transfers retain their bounded-capability limits.
-- Use credentialed CORS with exact frontend origins, explicit allowed methods/headers, Vary: Origin, preflight handling and no wildcard credentials. Browser requests include credentials; enforce CSRF independently of CORS. Disable shared caching for authentication, authenticated JSON and presigned grants. No authentication proxy or OAuth callback remains in Next.js after migration.
+- Use credentialed CORS with exact frontend origins, explicit allowed methods/headers, Vary: Origin, preflight handling and no wildcard credentials. Browser requests include credentials; enforce CSRF independently of CORS. Disable shared caching for authentication, authenticated JSON and presigned grants. Next.js has no OAuth callbacks or authentication/session logic; its approved rewrite forwards the API prefix only, filters unrelated cookies and disables caching.
 - Enforce ownership on every protected resource.
 - Scope retrieval queries to authenticated users and active document versions.
 - Use parameterized SQL.

@@ -1,5 +1,7 @@
 # Doxai — Chat With Your Documents
 
+> Current transport revision (12 December 2026): the user approved same-origin /api/v1 rewrites through Next.js/Vercel and publicly trusted IP-certificate HTTPS to EC2, without a purchased domain. Express still owns all authentication. Earlier direct-cross-origin/custom-domain-only instructions are superseded by section 27. Phase 6 remains deferred; deployment, provisioning, commit and push are not authorized by this revision.
+
 > Authentication revision approved and implemented locally (12 December 2026): Express/Cognito AWS SDK APIs, HttpOnly token cookies and PostgreSQL rate limits replace Auth.js/BFF and Redis application counters. Redis is exclusively BullMQ. The Vercel/single-EC2 services and direct S3 architecture are retained. Live Cognito/provider and production cookie acceptance remain unverified; historical Auth.js records are not current instructions. Phase 6, provisioning, deployment, automated tests, commit and push have not been authorized by this implementation.
 
 ## 1. Project objective
@@ -40,9 +42,9 @@ Implement the RAG pipeline from scratch. Do not use LangChain, LlamaIndex or rea
 
 Use a modular monolith with a separate background worker.
 
-- Browser JSON requests call Express HTTPS APIs directly with `credentials: 'include'`; Next.js renders the UI without handling provider tokens, OAuth callbacks or authentication sessions.
+- Browser JSON requests use relative /api/v1 paths with credentials included. Native Next.js/Vercel rewrites forward the prefix to a server-only trusted HTTPS EC2 origin; Next.js filters opaque cookie transport but does not decrypt tokens, call Cognito or implement auth/session logic.
 - Express owns authentication, cookie issuance, refresh/logout, CSRF, authorization, document lifecycle, presigning, retrieval and all core business logic. Authentication routes use the Cognito AWS SDK; protected resource routes verify access JWTs and login revocation metadata.
-- Production frontend/API hosts use same-site HTTPS sibling domains (for example app.example.com on Vercel and api.example.com on EC2/Nginx). This retains independent deployment while avoiding reliance on third-party cookies. See section 6 for cross-origin restrictions.
+- Production browser API and frontend share https://doxai-liart.vercel.app. The independent EC2 upstream is https://15.207.16.133 with a publicly trusted IP certificate; no browser third-party cookies or purchased domain is required.
 - Browsers upload and download PDF bytes directly to/from private S3 using short-lived grants authorized and signed by Express; PDF bytes never pass through Next.js or Vercel Functions.
 - AWS Cognito manages user authentication.
 - Express verifies Cognito access tokens and enforces authorization.
@@ -273,15 +275,16 @@ Status: approved and implemented with local validation; live Cognito/browser acc
 - Invalid/expired refresh credentials revoke the relevant login and clear its cookies; transient provider failures preserve otherwise usable refresh credentials and return retryable 503. Never forward expired access tokens. Clear old Auth.js cookie names/chunks during cutover and require re-login rather than translate old sessions.
 - Offline JWT verification alone cannot instantly detect Cognito revocation. The local login fence rejects a logged-out login in DoxAI, but a stolen raw Cognito JWT used elsewhere follows that verifier's expiry/revocation policy. Previously issued S3 grants/active transfers/downloaded bytes remain subject to their existing bounded-capability limits.
 
-### CSRF and cross-origin cookies
+### CSRF and same-origin proxy cookies
 
-- Express owns CSRF protection for **every** cookie-authenticated mutation, including register/verify/resend/login/refresh/logout/password recovery and document/chat/conversation operations. Require exact allowlisted Origin, bounded JSON content type/body and a custom CSRF header. Reject missing/null/untrusted mutation origins and simple form/text requests; handle OPTIONS before authentication without performing business actions. CORS is not CSRF protection.
-- `GET /auth/csrf` bootstraps a signed double-submit token using an API-host cookie and server key. Bind it to the pre-login browser nonce, then to the authenticated login ID; use constant-time verification and rotate binding on login/logout. The endpoint returns the CSRF value in no-store JSON for the allowed frontend, since app.example.com JavaScript cannot read an api.example.com cookie. Keep the CSRF value only in client memory; it is not a provider token. A pre-login token cannot authorize mutations on an authenticated login. Do not log either value.
-- Every frontend API call uses `credentials: 'include'`. Express sends Access-Control-Allow-Credentials:true, one exact allowed origin, Vary: Origin, explicit methods/headers including the CSRF header, and bounded preflight caching. Never use wildcard origins/credential forwarding. Keep S3 CORS independently restricted; S3 transfers omit application cookies.
-- Cross-origin is not necessarily cross-site: https://app.example.com and https://api.example.com are cross-origin but same-site, so credentialed CORS with host-only SameSite=Lax API cookies is the production target. Keep both schemes HTTPS. Do not set Domain=.example.com or expose token cookies to the frontend domain.
-- A default *.vercel.app frontend paired with an unrelated API domain is cross-site. SameSite=Lax cookies are not sent on those fetches; SameSite=None;Secure does not override browser third-party-cookie blocking. Treat this topology as unsupported for production login. Require same-site custom domains before deployment approval, or separately review a same-origin reverse proxy if those domains are unavailable. Do not silently introduce a proxy or relax cookies. Custom-domain/DNS/certificate provisioning still needs approval.
-- Local development uses http://localhost:3000 and http://localhost:4000 consistently, never mixed localhost/127.0.0.1. Cookies ignore ports, so document that local cookies can also reach the frontend server for matching paths even though JavaScript cannot read HttpOnly cookies. Production host separation avoids that scope overlap.
-- Authenticated/profile/grant responses use Cache-Control: private,no-store and no-referrer; no credentials in response bodies, browser persistence, URLs, analytics or logs. Apply security headers, trusted-proxy rules and bounded request/cookie/header sizes in Express/Nginx.
+- Express protects every mutation, including pre-login auth, with exact allowlisted Origin, bounded JSON and signed context-bound CSRF. Reject missing/null/untrusted mutation origins and simple forms. CORS is independent of CSRF; never wildcard credentialed origins.
+- GET /auth/csrf retains exact Origin validation when that header exists. Browsers may omit Origin on same-origin GET fetches, so only AUTH_TRANSPORT=same-origin-proxy permits its absence with Sec-Fetch-Site=same-origin, Sec-Fetch-Mode=cors/same-origin and Sec-Fetch-Dest=empty. No mutation uses this exception. Keep the returned nonce/signature only in client memory and the binding nonce in its encrypted HttpOnly cookie.
+- Browser requests use relative /api/v1 with credentials included. Native Next.js rewrites forward that prefix to API_UPSTREAM_ORIGIN over verified HTTPS. Restrict that server-only value to an exact origin without credentials/path/query; local HTTP exceptions are limited to localhost and the local Docker api service. Never derive an upstream from request input or disable TLS verification.
+- Public API_ORIGIN equals WEB_URL in production proxy mode, with exactly that origin allowed. The EC2 upstream address is a separate transport endpoint and never a cookie Domain. Secure/HttpOnly/SameSite=Lax host-only cookies belong to the frontend host, with existing names/paths/absolute expiries. Preserve all Set-Cookie headers on refresh/logout, duplicate/oversized-cookie rejection and token-free safe JSON. No Next.js auth/session logic or raw provider secrets are introduced.
+- Native Next.js request filtering forwards only known opaque DoxAI cookie envelopes, not unrelated Vercel cookies or browser Authorization. Preserve browser Origin and Fetch Metadata; do not synthesize a trusted Origin for mutations. Express remains responsible for JWT/ownership/revocation decisions.
+- Cache-Control/CDN no-store is configured at Express, Nginx and the Next.js API prefix. Nginx enforces it for its own errors too. S3 CORS stays restricted to the frontend origin and PDF bytes transfer directly with credentials omitted.
+- Direct cross-origin mode remains an explicit legacy setting with its original same-site HTTPS validation. It is not the selected deployment. No SameSite=None or broad Domain workaround is permitted. Local localhost development uses the same relative API prefix through a local rewrite.
+- Nginx overwrites untrusted forwarding headers; conservatively shared Vercel egress-IP throttling remains a documented availability limit rather than trusting spoofable client headers. Identity/login/user quotas remain unchanged.
 
 ### Queue-only Redis and abuse controls
 
@@ -914,7 +917,7 @@ DATABASE_URL=postgresql://doxai:LOCAL_PASSWORD@localhost:5432/doxai
 REDIS_URL=redis://localhost:6379
 
 # Current Express-only authentication settings; generate independent random keys.
-NEXT_PUBLIC_API_URL=http://localhost:4000
+API_UPSTREAM_ORIGIN=http://localhost:4000
 AUTH_COOKIE_SECRET=REPLACE_WITH_32_RANDOM_BYTES_BASE64
 AUTH_CSRF_SECRET=REPLACE_WITH_SEPARATE_32_RANDOM_BYTES_BASE64
 COGNITO_USER_POOL_ID=REPLACE_WITH_POOL_ID
@@ -950,7 +953,7 @@ MAX_JOB_ATTEMPTS=3
 ```
 
 - The actual .env.example is the runnable settings contract. Generate distinct 32-byte base64 cookie/CSRF keys; never commit their values. Existing local keys were added without exposing them. No cloud app-client changes were made.
-- Next.js receives only public NEXT_PUBLIC_API_URL (an exact API origin, not a secret) and UI/runtime settings. AUTH_SECRET, AUTH_COGNITO_* and COGNITO_DOMAIN have been removed from the web launcher/configuration. No Cognito client secret, cookie/CSRF key, database/Redis/S3 credential or OpenAI key reaches Next.js.
+- Next.js receives server-only API_UPSTREAM_ORIGIN and UI/runtime settings; browser code always uses relative /api/v1. AUTH_SECRET, AUTH_COGNITO_* and COGNITO_DOMAIN have been removed from the web launcher/configuration. No Cognito client secret, cookie/CSRF key, database/Redis/S3 credential or OpenAI key reaches Next.js.
 - Express receives COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, COGNITO_CLIENT_SECRET, AWS_REGION, API-only cookie/CSRF encryption/signing keys, WEB_URL/exact CORS origins, database connections and required queue/S3/OpenAI settings. The worker receives only its required database/BullMQ/S3/OpenAI settings, never auth keys.
 - The custom SDK flow requires no OAuth callback/logout URLs or Cognito hosted domain. Enable USER_PASSWORD_AUTH, token revocation, verified email/self-registration and the bounded non-rotating refresh configuration in an already authorized app client only when cloud configuration is explicitly authorized. Unsupported challenge/device modes fail explicitly.
 - Compose overrides DATABASE_URL and BullMQ REDIS_URL with service hostnames; browser NEXT_PUBLIC_API_URL must use a browser-reachable published origin, never http://api:4000. Environment changes do not authorize cloud configuration.
@@ -985,8 +988,8 @@ docker compose up --build
 
 - Deploy the Next.js application from apps/web.
 - Support npm workspaces and shared packages.
-- Configure the public browser API origin and a same-site HTTPS custom frontend domain. Browser JSON/auth requests call Express directly with credentials; PDF bytes transfer directly with S3 grants. No Auth.js authentication/BFF remains.
-- Configure Express cookie/refresh/Origin/CSRF/CORS settings and matching same-site API hostname; authenticate only with verified cookie tokens and live revocation metadata.
+- Configure server-only API_UPSTREAM_ORIGIN=https://15.207.16.133 and keep the existing https://doxai-liart.vercel.app frontend. Browser JSON/auth uses the same-origin /api/v1 rewrite; PDF bytes transfer directly with S3 grants. No Auth.js/session-BFF is introduced.
+- Configure Express cookie/refresh/Origin/CSRF/CORS settings for the public frontend origin; authenticate only with verified cookie tokens and live revocation metadata.
 - Keep Cognito client secret and cookie/CSRF keys only in the backend; no authentication secrets are needed on Vercel.
 - Use the Vercel Hobby plan where eligible.
 
@@ -1008,13 +1011,13 @@ The API and worker should share the same Docker image with different startup com
 Start production services with:
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --wait api worker nginx
 ```
 
 ### Networking and security
 
 - Configure Nginx to forward API requests to Express with bounded JSON body/header sizes and upstream timeouts aligned with browser/API and AI deadlines. Trust forwarded client IPs only from known proxies. Do not allow arbitrary X-Forwarded-For values to bypass rate limits.
-- Configure HTTPS using Let's Encrypt and a suitable hostname.
+- Configure HTTPS using a trusted Let’s Encrypt short-lived public-IP certificate and Certbot 5.4+ webroot support; automate renewal and monitor the 48-hour expiry window.
 - Expose only HTTP and HTTPS application ports publicly.
 - Restrict SSH access to authorized IP addresses.
 - Keep PostgreSQL, Redis and Express ports private.
@@ -1243,3 +1246,19 @@ Push checkpoint: the user approved pushing the scoped deployment files and progr
 Latest pushed revision 1675d1f failed GitHub Actions run 48977536956 at Start and verify Compose: API unhealthy. GitHub reported install, lint/type/format, focused tests, audit and production builds successful; its Vercel status was also successful. Recreating the workflow-generated environment exposed invalid COGNITO_USER_POOL_ID and AWS_S3_BUCKET placeholders. The local example now uses format-valid inert identifiers, and CI explicitly seeds synthetic cloud identifiers/provider placeholders, empty static AWS credentials and random ephemeral database/cookie/CSRF credentials. Failed jobs now show bounded API/worker/migration logs. Application validation remains strict; no application logic, production deployment files or new automated suites changed.
 
 Validation: executed the exact updated workflow setup script in a temporary directory, preserving the active developer .env. Root lint, strict types, formatting, all 24 existing authorized RAG regressions, and API/frontend production builds passed. The full docker compose up --build -d --wait step passed on fresh disposable volumes using isolated host ports: migration exited successfully and PostgreSQL, Redis, API, worker and web became healthy. Existing development services/data and the unrelated package edit were preserved. GitHub has not rerun this unpushed correction; no green hosted run is claimed. Phase 6 remains deferred; no deployment, provisioning, commit or push was performed for this correction.
+
+## 27. Approved same-origin Vercel transport and domain-free EC2 TLS
+
+The user approved a transport revision for the existing frontend https://doxai-liart.vercel.app and supplied EC2 IPv4 15.207.16.133. No domain purchase is required: publicly trusted Let’s Encrypt IP certificates are available using Certbot 5.4+ webroot and the shortlived profile. The certificate is not yet issued; the address allocation type/stability was not confirmed. No deployment, provider configuration, certificate request, commit or push is authorized by implementation approval. Phase 6 remains deferred. Earlier custom-domain-only/direct-browser-API instructions are superseded for this selected deployment.
+
+Browser requests now use relative /api/v1 paths exclusively. Native Next.js rewrites target server-only API_UPSTREAM_ORIGIN, requiring an exact HTTPS origin in production and rejecting embedded credentials/path/query. The API prefix transports only opaque DoxAI cookie envelopes, stripping unrelated platform cookies and Authorization; it has no Cognito calls, session storage, JWT decisions or cookie decryption. API/source/ownership/RAG/business logic remains in Express. Upload/download PDF bytes still transfer directly with private S3 grants.
+
+AUTH_TRANSPORT defaults to same-origin-proxy; production requires public API_ORIGIN=WEB_URL with one exact allowed browser origin. Production Compose derives those settings from WEB_URL and uses EC2_PUBLIC_IP separately for Nginx/Certbot. Existing Secure/HttpOnly/SameSite=Lax/no-Domain cookie names, paths, encryption, refresh absolute deadlines and logout fences are retained. Every mutation still requires exact Origin plus signed context-bound CSRF. Only GET bootstrap may accept absent Origin with same-origin-proxy and strict Sec-Fetch-Site/Mode/Dest values; an untrusted Origin is rejected even with same-origin metadata. The proxy never synthesizes a trusted mutation Origin. Direct legacy mode keeps its existing same-site restrictions.
+
+Nginx now forces no-store/CDN no-store for its own errors as well as Express responses, without duplicate upstream cache headers. Certbot is pinned to 5.4.0; the renewal helper targets doxai-api with the shortlived profile. The local ignored docs/DEPLOYMENT.md guide contains exact non-secret configuration updates and staged EC2/Vercel commands for the provided addresses. It and the local Vercel JSON remain excluded from Git. Existing .env credentials, database volumes, schema history, RAG thresholds, Redis queue-only use and the pre-existing package edit were preserved. The earlier CI corrections now present in baseline 5f486a2 are retained; the CI build setting uses the server-only HTTPS upstream name. No tests/mocks/packages were added.
+
+Executed validation: root lint/strict types/format and API/frontend production builds passed. An isolated production backend image built, fresh migrations applied, and API/worker/Nginx became healthy. A production-built Next server rewrote the real API prefix through Nginx HTTPS using a temporary explicitly trusted local CA, never disabled verification. Manual calls observed missing/cross-site bootstrap metadata 403, same-origin GET bootstrap 200 with Secure/HttpOnly/SameSite=Lax host-only CSRF cookie, empty/null/wrong Origin and missing-Origin HEAD bootstrap 403, missing mutation Origin 403 even with valid CSRF, missing CSRF 403, missing access 401 ACCESS_EXPIRED, missing refresh 401 LOGIN_EXPIRED with four correctly scoped clear headers, and anonymous logout 200 with all four clear headers preserved. All returned JSON remained token-free. Nginx-generated 404 responses were verified no-store after correction. Configuration probes rejected an EC2 upstream used as public cookie origin, extra browser origins, HTTP production upstream, embedded credentials and upstream paths. Cookie filtering retained opaque app cookies but removed platform cookies/Authorization. Certbot image help confirmed --ip-address, --preferred-profile and --webroot support. No live Cognito success or public ACME/Vercel deployment acceptance is claimed.
+
+Limits: the strict transport preserves Nginx forwarding-header overwrites, so auth IP limits see proxy egress IPs and may conservatively group users; identity/login/user limits remain unchanged. Do not trust spoofable client forwarding headers to work around that limitation. Actual hosted browser login/refresh/logout, real provider/S3 acceptance, public certificate issuance/renewal, IP stability, backups/recovery and capacity still require approved deployment/operations verification. Current 45-second chat/55-second proxy/60-second browser budgets remain under the documented Vercel external-rewrite timeout. Only bounded JSON passes through Vercel; PDF payload limits remain avoided.
+
+Same-origin validation cleanup: stopped the isolated Next production process and removed the disposable Docker stack, volumes, temporary image tag, synthetic credentials and local test certificate. Existing local application services/data were preserved. The local operator guide and Vercel JSON override remain ignored. No actual EC2 connection, public certificate issuance, deployment, cloud provisioning, commit or push was performed.

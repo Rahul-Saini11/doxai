@@ -14,7 +14,7 @@ const acceptedSchema = z.object({
   status: z.literal('ACCEPTED'),
 });
 
-// PDF bytes go only to S3. Same-origin BFF calls contain bounded JSON metadata.
+// PDF bytes go only to S3. Same-origin API calls contain bounded JSON metadata.
 export async function uploadDocument(
   file: File,
   options: {

@@ -10,8 +10,7 @@ export class ApiError extends Error {
   }
 }
 const errorSchema = z.object({ error: z.object({ code: z.string() }) });
-export const API_ORIGIN =
-  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+const API_PREFIX = '/api/v1';
 let generation = 0;
 let pendingCsrf: Promise<string> | undefined;
 let pendingRefresh: Promise<void> | undefined;
@@ -29,7 +28,7 @@ export function announceSignOut() {
   }
 }
 async function csrfToken() {
-  pendingCsrf ??= fetch(API_ORIGIN + '/api/v1/auth/csrf', {
+  pendingCsrf ??= fetch(API_PREFIX + '/auth/csrf', {
     credentials: 'include',
     cache: 'no-store',
     redirect: 'error',
@@ -59,7 +58,7 @@ async function raw(
     signal.throwIfAborted();
     const csrf = method !== 'GET' ? await csrfToken() : undefined;
     signal.throwIfAborted();
-    const response = await fetch(API_ORIGIN + '/api/v1/' + path, {
+    const response = await fetch(API_PREFIX + '/' + path, {
       method,
       credentials: 'include',
       cache: 'no-store',

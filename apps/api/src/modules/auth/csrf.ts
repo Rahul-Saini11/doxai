@@ -18,7 +18,18 @@ export function createCsrf(config: ApiConfig, cookies: AuthCookies) {
     cookies.context(req)?.grantId ?? 'anonymous';
   function bootstrap(req: Request, res: Response) {
     const origin = req.get('origin');
-    if (!origin || !config.CORS_ALLOWED_ORIGINS.includes(origin))
+    // Same-origin GET fetches may omit Origin. Never apply this exception to mutations.
+    const sameOriginFetch =
+      req.method === 'GET' &&
+      config.AUTH_TRANSPORT === 'same-origin-proxy' &&
+      req.get('sec-fetch-site') === 'same-origin' &&
+      ['cors', 'same-origin'].includes(req.get('sec-fetch-mode') ?? '') &&
+      req.get('sec-fetch-dest') === 'empty';
+    if (
+      origin !== undefined
+        ? !config.CORS_ALLOWED_ORIGINS.includes(origin)
+        : !sameOriginFetch
+    )
       throw new AppError(403, 'ORIGIN_REJECTED');
     const current = cookies.open(req, 'csrf', csrfSchema);
     const bound = binding(req);

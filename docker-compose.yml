@@ -89,6 +89,7 @@ services:
       COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:-local-client-placeholder}
       COGNITO_CLIENT_SECRET: ${COGNITO_CLIENT_SECRET:-REPLACE_WITH_COGNITO_CLIENT_SECRET}
       AUTH_COOKIE_SECRET: ${AUTH_COOKIE_SECRET:?Set AUTH_COOKIE_SECRET in .env}
+      AUTH_TRANSPORT: same-origin-proxy
       AUTH_CSRF_SECRET: ${AUTH_CSRF_SECRET:?Set AUTH_CSRF_SECRET in .env}
       WEB_URL: ${WEB_URL:-http://localhost:3000}
       API_ORIGIN: ${API_ORIGIN:-http://localhost:4000}
@@ -194,7 +195,7 @@ services:
     command: ['npm', 'run', 'dev', '--workspace=@doxai/web']
     environment:
       NODE_ENV: development
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+      API_UPSTREAM_ORIGIN: http://api:4000
       NEXT_TELEMETRY_DISABLED: 1
     ports:
       - '127.0.0.1:3000:3000'

@@ -14,6 +14,9 @@ const secret = z
       Buffer.from(value, 'base64').length === 32,
   );
 export const authSettings = z.object({
+  AUTH_TRANSPORT: z
+    .enum(['same-origin-proxy', 'direct'])
+    .default('same-origin-proxy'),
   TRUST_PROXY_CIDRS: z
     .string()
     .default('')
@@ -86,6 +89,13 @@ export function validCookieDeployment(
       const url = new URL(value);
       return url.hostname === 'localhost' && url.protocol === api.protocol;
     });
+  if (config.AUTH_TRANSPORT === 'same-origin-proxy')
+    return (
+      web.protocol === 'https:' &&
+      api.origin === web.origin &&
+      config.CORS_ALLOWED_ORIGINS.length === 1 &&
+      config.CORS_ALLOWED_ORIGINS[0] === web.origin
+    );
   const domain = getDomain(api.hostname, { allowPrivateDomains: true });
   return (
     web.protocol === 'https:' &&

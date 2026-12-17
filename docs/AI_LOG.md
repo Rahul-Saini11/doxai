@@ -80,3 +80,7 @@ GitHub Actions run 48977536956 passed install, lint/types/format, the 24 focused
 Changed the local example to format-valid inert identifiers without weakening validators. CI now explicitly overrides cloud identifiers, provider secrets, static AWS credentials and the OpenAI key with inert/empty placeholders, and generates ephemeral database/cookie/CSRF credentials. Failure diagnostics now include bounded API/worker/migration logs instead of status alone. The active developer environment and pre-existing package edit were preserved. No application logic, deployment files, cloud resources or new test suite were changed.
 
 Validation of the CI correction: the exact updated seed script, full fresh-volume Compose build/start/wait, API/frontend readiness, root static checks, both production builds and all 24 existing focused regressions passed locally. No hosted rerun is claimed before the correction is pushed.
+
+## Proxy error responses initially lacked no-store
+
+During manual same-origin proxy validation, a Nginx-generated /api/v1/ready 404 reached the production Next rewrite without Cache-Control, despite the Next route header configuration. Express responses already carried no-store. Corrected Nginx to enforce private,no-store plus CDN no-store on all TLS responses and hide duplicate upstream cache headers. Recreated the disposable Nginx container and verified both the 404 and CSRF rejection responses carried private,no-store. No authentication, retrieval or cookie validation was relaxed.
