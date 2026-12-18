@@ -2,17 +2,7 @@
 
 import { z } from 'zod';
 import { api } from '../api/client';
-const grantSchema = z.object({
-  uploadId: z.uuid(),
-  url: z.url().refine((v) => new URL(v).protocol === 'https:'),
-  fields: z.record(z.string(), z.string()),
-  expiresAt: z.string(),
-});
-const acceptedSchema = z.object({
-  documentId: z.uuid(),
-  versionId: z.uuid(),
-  status: z.literal('ACCEPTED'),
-});
+import { uploadGrantSchema, acceptedUploadSchema } from '../api/schemas';
 
 // PDF bytes go only to S3. Same-origin API calls contain bounded JSON metadata.
 export async function uploadDocument(
@@ -38,7 +28,7 @@ export async function uploadDocument(
   if (options.documentId && !z.uuid().safeParse(options.documentId).success)
     throw new Error('INVALID_DOCUMENT');
   options.onStage?.('Preparing secure upload…');
-  const grant = grantSchema.parse(
+  const grant = uploadGrantSchema.parse(
     await post(
       options.documentId
         ? `documents/${options.documentId}/versions`
@@ -72,7 +62,7 @@ export async function uploadDocument(
   });
   if (!uploaded.ok) throw new Error('S3_UPLOAD_FAILED');
   options.onStage?.('Confirming upload…');
-  return acceptedSchema.parse(
+  return acceptedUploadSchema.parse(
     await post(`uploads/${grant.uploadId}/complete`, {}),
   );
 }

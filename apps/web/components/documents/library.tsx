@@ -26,7 +26,8 @@ import {
   StatusBadge,
 } from '@/components/workspace/common';
 import { UploadDialog } from './upload-dialog';
-import { api, errorMessage } from '@/lib/api/client';
+import { api } from '@/lib/api/client';
+import { errorMessage } from '@/lib/api/errors';
 import { versionSchema, type Document, type Version } from '@/lib/api/schemas';
 import {
   SourceViewer,

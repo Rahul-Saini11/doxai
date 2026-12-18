@@ -9,13 +9,8 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Notice } from '@/components/workspace/common';
 import { Brand } from '@/components/workspace/shell';
-import {
-  api,
-  ApiError,
-  errorMessage,
-  invalidateAuth,
-  announceSignOut,
-} from '@/lib/api/client';
+import { api, invalidateAuth, announceSignOut } from '@/lib/api/client';
+import { ApiError, errorMessage } from '@/lib/api/errors';
 import { sessionSchema } from '@/lib/api/schemas';
 type Mode = 'login' | 'register' | 'verify' | 'forgot' | 'reset';
 const labels: Record<

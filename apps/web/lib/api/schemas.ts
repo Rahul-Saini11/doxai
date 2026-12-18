@@ -65,6 +65,17 @@ export const grantSchema = z.object({
   url: z.url().refine((url) => new URL(url).protocol === 'https:'),
   expiresAt: z.string(),
 });
+export const uploadGrantSchema = z.object({
+  uploadId: z.uuid(),
+  url: z.url().refine((v) => new URL(v).protocol === 'https:'),
+  fields: z.record(z.string(), z.string()),
+  expiresAt: z.string(),
+});
+export const acceptedUploadSchema = z.object({
+  documentId: z.uuid(),
+  versionId: z.uuid(),
+  status: z.literal('ACCEPTED'),
+});
 export const sessionSchema = z.object({
   user: z.object({ name: z.string(), email: z.string() }),
   expires: z.string(),

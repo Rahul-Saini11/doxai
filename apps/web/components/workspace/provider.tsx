@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from 'react';
 import { z } from 'zod';
-import { api, errorMessage, invalidateAuth } from '@/lib/api/client';
+import { api, invalidateAuth } from '@/lib/api/client';
+import { errorMessage } from '@/lib/api/errors';
 import {
   conversationSchema,
   documentSchema,

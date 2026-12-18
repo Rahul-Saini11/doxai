@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
-import { api, ApiError, errorMessage } from '@/lib/api/client';
+import { api } from '@/lib/api/client';
+import { ApiError, errorMessage } from '@/lib/api/errors';
 import { grantSchema, sourceSchema } from '@/lib/api/schemas';
 import { Loading, Notice } from '@/components/workspace/common';
 import type {

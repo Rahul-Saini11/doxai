@@ -6,13 +6,8 @@ import { z } from 'zod';
 import { ArrowRight, LoaderCircle, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { sessionSchema } from '@/lib/api/schemas';
-import {
-  api,
-  announceSignOut,
-  invalidateAuth,
-  errorMessage,
-  ApiError,
-} from '@/lib/api/client';
+import { api, announceSignOut, invalidateAuth } from '@/lib/api/client';
+import { errorMessage, ApiError } from '@/lib/api/errors';
 export function SignInButton({ secondary = false }: { secondary?: boolean }) {
   return (
     <Button

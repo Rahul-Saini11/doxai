@@ -1,19 +1,14 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
 import { Check, FileText, LoaderCircle, UploadCloud } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { uploadDocument } from '@/lib/documents/upload';
-import { api, errorMessage } from '@/lib/api/client';
-import type { Document } from '@/lib/api/schemas';
+import { api } from '@/lib/api/client';
+import { errorMessage } from '@/lib/api/errors';
+import { acceptedUploadSchema, type Document } from '@/lib/api/schemas';
 import { useWorkspace } from '@/components/workspace/provider';
 import { fileSize, Notice } from '@/components/workspace/common';
-const accepted = z.object({
-  documentId: z.uuid(),
-  versionId: z.uuid(),
-  status: z.literal('ACCEPTED'),
-});
 export function UploadDialog({
   document,
   onClose,
@@ -61,7 +56,7 @@ export function UploadDialog({
     try {
       if (confirming && intent.current) {
         setStage('Checking upload…');
-        await api(`uploads/${intent.current}/complete`, accepted, {
+        await api(`uploads/${intent.current}/complete`, acceptedUploadSchema, {
           method: 'POST',
           body: {},
           signal: current.signal,

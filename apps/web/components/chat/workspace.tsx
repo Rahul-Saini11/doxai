@@ -25,7 +25,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Modal } from '@/components/ui/modal';
 import { useWorkspace } from '@/components/workspace/provider';
 import { Loading, Notice } from '@/components/workspace/common';
-import { api, ApiError, errorMessage } from '@/lib/api/client';
+import { api } from '@/lib/api/client';
+import { ApiError, errorMessage } from '@/lib/api/errors';
 import {
   conversationSchema,
   messageSchema,
